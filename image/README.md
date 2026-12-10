@@ -47,6 +47,6 @@ The machine needs passwordless sudo (the OrbStack default), network access for t
 - `build.sh` is the entry point.
 - `config/openwaters.yaml` is the rpi-image-gen config: device and image layers, hostname, partition sizes and SSH policy.
 - `layer/openwaters-base.yaml` is the base suite, the built-in `trixie-minbase` with NetworkManager in place of systemd-networkd and iwd.
-- `layer/openwaters-receiver.yaml` adds the receiver's packages, the Tailscale repository and the services above. Its `openwaters-receiver.d/` directory holds the Tailscale apt source, the root expansion service (`customize.overlay/`), the late customize hook that copies `rootfs/`, enables units and holds packages (`hooks/late/`), and the cleanup hook that empties `/etc/resolv.conf` (`hooks/`).
+- `layer/openwaters-receiver.yaml` adds the receiver's packages, the Tailscale repository and the services above, and names the pinned wifi-connect release, which the late hook downloads and checks against its SHA-256. Its `openwaters-receiver.d/` directory holds the Tailscale apt source, the root expansion service (`customize.overlay/`), the late customize hook that copies `rootfs/`, enables units and holds packages (`hooks/late/`), and the cleanup hook that empties `/etc/resolv.conf` (`hooks/`).
 
 rpi-image-gen's own documentation is in its repository, or run `./rpi-image-gen docs` in the clone.

@@ -188,7 +188,7 @@ if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /e
   podman system migrate 9>&-
 fi
 
-overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs")
+overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs" "IGconf_openwaters_version=$version")
 suffix=
 if [ -n "$dev_key" ]; then
   echo "build.sh: development build, installing an SSH key for user pi" >&2

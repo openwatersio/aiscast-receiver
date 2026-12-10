@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh the Open Waters receiver status file
+
+[Timer]
+OnBootSec=15s
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

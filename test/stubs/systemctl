@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Stands in for systemctl: records each call.
+echo "$*" >>"$STUB_DIR/systemctl.calls"
+[ "$1" = show ] && echo success
+exit 0

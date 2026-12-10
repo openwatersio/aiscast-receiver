@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Starts the Wi-Fi setup access point when the device has no network. It reads nothing the agent writes
+# except the station key for the access point's name, so setup still works when the agent is failing.
+#
+# "No network" means NetworkManager has no connection with a route out. It does not mean Open Waters is
+# unreachable: an outage there must not send every receiver into setup mode.
+set -uo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${UI_DIR:=$RUN_DIR/ui}"
+# How long the device may be offline before the access point starts. A router that is rebooting gets this
+# long to come back.
+: "${OFFLINE_GRACE:=180}"
+# The same wait for a receiver with no saved Wi-Fi network: long enough for Ethernet to come up after boot.
+: "${NEW_GRACE:=45}"
+# How long the access point waits for someone to open the setup page. When nobody does, it closes so the
+# device can try its saved networks again: the network may have come back.
+: "${SETUP_WINDOW:=300}"
+# The longest the access point stays up once someone has opened the page and left without finishing.
+: "${SETUP_LIMIT:=1800}"
+# How long saved networks get between two rounds of the access point.
+: "${RETRY_PAUSE:=60}"
+: "${POLL:=15}"
+
+log() { echo "openwaters-netwatch: $*" >&2; }
+
+online() {
+  case $(nmcli -t -f STATE general 2>/dev/null) in
+  connected | "connected (site only)") return 0 ;;
+  esac
+  return 1
+}
+
+has_wifi() {
+  nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi
+}
+
+# With no Wi-Fi network saved there is nothing to wait for, so a new receiver offers setup soon after
+# it boots.
+saved_wifi() {
+  nmcli -t -f TYPE connection show 2>/dev/null | grep -qx 802-11-wireless
+}
+
+# A few characters of the station key's hash, enough to tell two kits apart on a phone's Wi-Fi list.
+short_id() {
+  local id
+  id=$(openssl pkey -in "$STATE_DIR/station.key" -pubout -outform DER 2>/dev/null | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F)
+  echo "${id:-SETUP}"
+}
+
+run_setup() {
+  local ssid rc=0
+  ssid=OpenWaters-$(short_id)
+  mkdir -p "$RUN_DIR"
+  rm -f "$RUN_DIR/setup-now"
+  touch "$RUN_DIR/setup"
+  # wifi-connect serves the same page on the access point and needs port 80 for its captive portal.
+  systemctl stop openwaters-web.service
+  openwaters-status || true
+  log "no network, starting the setup access point $ssid"
+  # wifi-connect exits by itself when the device joins a network, or when nobody opens the page within
+  # the window. Once someone has opened it, only the limit ends it.
+  timeout --signal=TERM "$SETUP_LIMIT" wifi-connect --portal-ssid "$ssid" --ui-directory "$UI_DIR" \
+    --activity-timeout "$SETUP_WINDOW" || rc=$?
+  rm -f "$RUN_DIR/setup"
+  systemctl start openwaters-web.service
+  openwaters-status || true
+  log "the setup access point closed with status $rc"
+}
+
+offline_for=0
+while true; do
+  if [ -e "$RUN_DIR/setup-now" ] && has_wifi; then
+    run_setup
+    offline_for=$((OFFLINE_GRACE - RETRY_PAUSE))
+  elif online; then
+    offline_for=0
+  elif has_wifi; then
+    offline_for=$((offline_for + POLL))
+    if [ "$offline_for" -ge "$OFFLINE_GRACE" ] || { ! saved_wifi && [ "$offline_for" -ge "$NEW_GRACE" ]; }; then
+      run_setup
+      offline_for=$((OFFLINE_GRACE - RETRY_PAUSE))
+    fi
+  fi
+  # A test runs one pass at a time.
+  [ -n "${NETWATCH_ONCE:-}" ] && exit 0
+  sleep "$POLL"
+done

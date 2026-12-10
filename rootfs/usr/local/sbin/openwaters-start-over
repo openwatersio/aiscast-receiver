@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Returns a receiver to the state it shipped in, ready for Wi-Fi setup: it forgets the saved Wi-Fi networks
+# and cached settings and asks for the setup access point. The station key stays unless --identity is given,
+# so the station keeps its place on Open Waters when a box moves to a new network.
+#
+#   openwaters-start-over              forget Wi-Fi and settings
+#   openwaters-start-over --identity   also become a new station
+#   openwaters-start-over --request F  take the choice from a request file written by the status page
+set -euo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${DOCKER:=docker}"
+
+log() { echo "openwaters-start-over: $*" >&2; }
+
+identity=
+case ${1:-} in
+"") ;;
+--identity) identity=1 ;;
+--request)
+  # The status page runs unprivileged and can only leave this file, so its content is the whole of what a
+  # visitor on the local network can ask for. Anything but the one known word means settings only.
+  request=${2:?--request needs a file}
+  [ -f "$request" ] || exit 0
+  [ "$(head -c 32 "$request")" = identity ] && identity=1
+  rm -f "$request"
+  ;;
+*)
+  echo "usage: openwaters-start-over [--identity | --request FILE]" >&2
+  exit 2
+  ;;
+esac
+
+if [ "$(id -u)" != 0 ]; then
+  log "must run as root"
+  exit 1
+fi
+
+# Ethernet connections stay: they need no setup, and removing one could cut off the person asking.
+nmcli -t -f UUID,TYPE connection show | while IFS=: read -r uuid type; do
+  if [ "$type" = 802-11-wireless ]; then
+    nmcli connection delete uuid "$uuid" >/dev/null || log "could not forget Wi-Fi connection $uuid"
+  fi
+done
+rm -rf "$STATE_DIR/replaced-connections" "$STATE_DIR/config.json"
+log "forgot the saved Wi-Fi networks and settings"
+
+if [ -n "$identity" ]; then
+  # AIS-catcher's config holds the old station's token, so it goes with the key.
+  "$DOCKER" rm --force ais-catcher >/dev/null 2>&1 || true
+  rm -rf "$STATE_DIR/station.key" "$STATE_DIR/station.token" "$STATE_DIR/ais-catcher"
+  log "removed the station key, the next agent run makes a new station"
+  systemctl start --no-block openwaters-agent.service || true
+fi
+
+# openwaters-netwatch starts the setup access point when it sees this, without waiting to find the device offline.
+mkdir -p "$RUN_DIR"
+touch "$RUN_DIR/setup-now"

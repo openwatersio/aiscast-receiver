@@ -1,0 +1,6 @@
+[Unit]
+Description=Start the Open Waters receiver over
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openwaters-start-over --request /run/openwaters-web/start-over

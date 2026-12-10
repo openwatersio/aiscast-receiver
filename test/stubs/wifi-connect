@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for wifi-connect: records its arguments and exits as it does when a network is joined.
+echo "$*" >>"$STUB_DIR/wifi-connect.calls"

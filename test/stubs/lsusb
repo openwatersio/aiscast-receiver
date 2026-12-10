@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Stands in for lsusb: a root hub and an RTL-SDR.
+echo "Bus 001 Device 001: ID 1d6b:0002 Linux Foundation 2.0 root hub"
+echo "Bus 001 Device 004: ID 0bda:2838 Realtek Semiconductor Corp. RTL2838 DVB-T"

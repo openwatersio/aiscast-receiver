@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 # Stands in for nmcli: records each call. Like NetworkManager 1.52, it refuses a connection file with no
-# [wifi] ssid by printing "Could not load file" and still exiting 0.
+# [wifi] ssid by printing "Could not load file" and still exiting 0. Queries answer from files a test
+# writes to $STUB_DIR: nmcli.state, nmcli.devices and nmcli.connections (lines of UUID:TYPE).
 echo "$*" >>"$STUB_DIR/nmcli.calls"
-if [ "$1 $2" = "connection load" ] && ! grep -q '^ssid=' "$3"; then
-  echo "Could not load file '$3'"
-fi
+case $* in
+"connection load "*)
+  grep -q '^ssid=' "$3" || echo "Could not load file '$3'"
+  ;;
+"-t -f STATE general") cat "$STUB_DIR/nmcli.state" 2>/dev/null ;;
+"-t -f TYPE device") cut -d: -f1 "$STUB_DIR/nmcli.devices" 2>/dev/null ;;
+"-t -f TYPE,STATE,CONNECTION,DEVICE device") cat "$STUB_DIR/nmcli.devices" 2>/dev/null ;;
+"-g IP4.ADDRESS device show "*) echo 192.0.2.7/24 ;;
+"-t -f UUID,TYPE connection show") cat "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
+"-t -f TYPE connection show") cut -d: -f2 "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
+"connection delete uuid "*) sed -i "/^$4:/d" "$STUB_DIR/nmcli.connections" ;;
+esac
+exit 0

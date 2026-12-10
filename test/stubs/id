@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for id: the scripts under test require root.
+echo 0

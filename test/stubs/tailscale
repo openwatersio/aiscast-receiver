@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for tailscale: reports a device that has not joined a tailnet.
+echo '{"BackendState":"NeedsLogin"}'

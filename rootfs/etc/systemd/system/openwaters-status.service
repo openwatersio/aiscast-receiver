@@ -1,0 +1,7 @@
+[Unit]
+Description=Write the Open Waters receiver status file
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openwaters-status
+TimeoutStartSec=2min

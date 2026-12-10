@@ -178,6 +178,8 @@ ensure_token() {
   log "minted a station token for ed25519:$pub"
 }
 
+# AIS-catcher's web server is its dashboard of the vessels the receiver hears, which the status page links
+# to, and the source of the message counts the status page shows. It serves no settings and not the token.
 # With no receiver named, AIS-catcher opens the first SDR it finds with its own defaults for that type.
 write_catcher_config() {
   local host=${AISCAST_URL#*://} scheme=wssmqtt port=443
@@ -193,6 +195,7 @@ write_catcher_config() {
     config: "aiscatcher",
     version: 1,
     mqtt: [{url: $url, msgformat: "NMEA"}],
+    server: [{port: "8100"}],
     screen: "0"
   }' >"$CATCHER_DIR/config.json.new")
   mv "$CATCHER_DIR/config.json.new" "$CATCHER_DIR/config.json"
@@ -205,7 +208,19 @@ write_catcher_config() {
 ensure_container() {
   write_catcher_config
   local want have
-  want=$( (echo "$AIS_CATCHER_IMAGE" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1)
+  # USB character devices are major 189. The cgroup rule with the /dev/bus/usb mount lets the container open a
+  # receiver that is plugged in after it starts, which --device cannot. Docker restarts AIS-catcher when it
+  # exits for want of a receiver, so one plugged in later is picked up.
+  local options=(
+    --restart unless-stopped
+    --log-opt max-size=5m --log-opt max-file=2
+    --device-cgroup-rule 'c 189:* rwm'
+    --volume /dev/bus/usb:/dev/bus/usb
+    --volume "$CATCHER_DIR/config.json:/config.json:ro"
+    --publish 8100:8100
+  )
+  # The options are part of what the container is, so changing them replaces it too.
+  want=$( (echo "$AIS_CATCHER_IMAGE" "${options[*]}" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1)
   have=$("$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}} {{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
   case $have in
   "$want running" | "$want restarting") return 0 ;;
@@ -215,16 +230,7 @@ ensure_container() {
     "$DOCKER" pull --quiet "$AIS_CATCHER_IMAGE" >/dev/null
   fi
   "$DOCKER" rm --force "$CONTAINER" >/dev/null 2>&1 || true
-  # USB character devices are major 189. The cgroup rule with the /dev/bus/usb mount lets the container open a
-  # receiver that is plugged in after it starts, which --device cannot. Docker restarts AIS-catcher when it
-  # exits for want of a receiver, so one plugged in later is picked up.
-  "$DOCKER" run --detach --name "$CONTAINER" \
-    --restart unless-stopped \
-    --label "io.openwaters.spec=$want" \
-    --log-opt max-size=5m --log-opt max-file=2 \
-    --device-cgroup-rule 'c 189:* rwm' \
-    --volume /dev/bus/usb:/dev/bus/usb \
-    --volume "$CATCHER_DIR/config.json:/config.json:ro" \
+  "$DOCKER" run --detach --name "$CONTAINER" --label "io.openwaters.spec=$want" "${options[@]}" \
     "$AIS_CATCHER_IMAGE" -C /config.json >/dev/null
   log "started AIS-catcher from $AIS_CATCHER_IMAGE"
 }

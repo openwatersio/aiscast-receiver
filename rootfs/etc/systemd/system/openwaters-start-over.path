@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for a start over request from the status page
+
+[Path]
+PathExists=/run/openwaters-web/start-over
+
+[Install]
+WantedBy=multi-user.target
