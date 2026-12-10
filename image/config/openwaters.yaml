@@ -12,6 +12,11 @@ image:
   name: openwaters-receiver
   boot_part_size: 512M
   root_part_size: 150%
+  # Root and boot are named by PARTUUID, as Raspberry Pi OS does. The
+  # layout's default, /dev/disk/by-slot, exists only when the firmware
+  # reports booting from the SD slot or NVMe, so a card in a USB reader or
+  # a Pi with older firmware stops in the initramfs with no root device.
+  devid_scheme: partuuid
 
 layer:
   base: openwaters-base
