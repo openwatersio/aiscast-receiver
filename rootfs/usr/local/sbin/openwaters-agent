@@ -8,10 +8,12 @@ CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
 [ -r "$CONF" ] && . "$CONF"
 
 : "${AISCAST_URL:=https://ais.openwaters.io}"
+AISCAST_URL=${AISCAST_URL%/}
 : "${AIS_CATCHER_IMAGE:?set AIS_CATCHER_IMAGE in $CONF}"
 : "${STATE_DIR:=/var/lib/openwaters}"
 : "${CARD_DIR:=/boot/firmware/openwaters}"
 : "${DOCKER:=docker}"
+: "${NM_CONNECTIONS_DIR:=/etc/NetworkManager/system-connections}"
 
 KEY=$STATE_DIR/station.key
 TOKEN=$STATE_DIR/station.token
@@ -22,19 +24,91 @@ log() { echo "openwaters-agent: $*" >&2; }
 
 b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
 
+# Deletes a secret from the card. The boot partition is FAT, where a deleted file's bytes stay until they are
+# overwritten, so the file is overwritten first. Flash wear-levelling can still keep an old copy, so a card
+# that has held a secret is not safe to hand on.
+remove_from_card() {
+  shred --force --remove "$1" 2>/dev/null || rm -f "$1"
+}
+
+# Installs one connection file from the card and asks NetworkManager to load it. The card copy goes only once
+# NetworkManager has accepted the file, so a file with a mistake in it stays where its author can fix it, and
+# a load that fails because NetworkManager is not up yet is tried again on the next run. NetworkManager
+# ignores a connection file unless root owns it and nobody else can read it.
+#
+# A connection the file replaces may be the device's only way online, so it is kept until the new one is
+# accepted. The copy lives outside NetworkManager's directory, where every file is loaded as a connection
+# whatever its name.
+import_card_connection() {
+  local card=$1 name dest backup output
+  name=$(basename "$card")
+  dest=$NM_CONNECTIONS_DIR/$name
+  backup=$STATE_DIR/replaced-connections/$name
+  if [ -e "$dest" ]; then
+    # Written under another name and synced first, so a copy under its final name is always whole.
+    cp -p "$dest" "$backup.new" && sync "$backup.new" && mv "$backup.new" "$backup" &&
+      sync "$STATE_DIR/replaced-connections" || return 1
+  fi
+  # nmcli exits 0 for a file NetworkManager refuses and says so only in its output.
+  if install -m 600 -o root -g root "$card" "$dest" &&
+    output=$(LC_ALL=C nmcli connection load "$dest" 2>&1) &&
+    [[ $output != *"Could not load"* ]] &&
+    sync "$dest" "$NM_CONNECTIONS_DIR"; then
+    rm -f "$backup"
+    sync "$STATE_DIR/replaced-connections"
+    if remove_from_card "$card"; then
+      log "installed the network connection $name from the card"
+    else
+      log "installed the network connection $name, but could not delete it from the card"
+    fi
+    return 0
+  fi
+  if [ -e "$backup" ]; then
+    mv "$backup" "$dest"
+    nmcli connection load "$dest" >/dev/null 2>&1 || true
+  else
+    rm -f "$dest"
+  fi
+  log "NetworkManager did not accept $name from the card, leaving it there to try again"
+  return 1
+}
+
+# A NetworkManager connection file on the card is how a device learns a Wi-Fi network before it has any way
+# online. A file that cannot be installed does not stop the run: a device on Ethernet still feeds.
+import_card_connections() {
+  local card backup
+  mkdir -p "$STATE_DIR/replaced-connections" || return 0
+  # A copy still here was left by a run that stopped partway, and is the connection that was working.
+  # It goes back whether or not the card still holds the file that was replacing it.
+  rm -f "$STATE_DIR/replaced-connections"/*.new
+  for backup in "$STATE_DIR/replaced-connections"/*.nmconnection; do
+    [ -s "$backup" ] || continue
+    mv "$backup" "$NM_CONNECTIONS_DIR/$(basename "$backup")" &&
+      nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$backup")" >/dev/null 2>&1 || true
+  done
+  for card in "$CARD_DIR"/*.nmconnection; do
+    [ -f "$card" ] || continue
+    import_card_connection "$card" || true
+  done
+}
+
 # A private key on the card is someone choosing this station's identity, so it replaces any key the device
 # made for itself. The token belongs to the old key and goes with it.
 import_card_key() {
   local card=$CARD_DIR/station.key
   [ -f "$card" ] || return 0
-  if ! openssl pkey -in "$card" -noout 2>/dev/null; then
-    log "ignoring $card: not a PEM private key"
+  # aiscast accepts only Ed25519 keys, so any other key would leave the device unable to get a token.
+  if ! openssl pkey -in "$card" -noout -text 2>/dev/null | head -n 1 | grep -q '^ED25519 Private-Key'; then
+    log "ignoring $card: not a PEM Ed25519 private key"
     mv "$card" "$card.invalid"
     return 0
   fi
   install -m 600 "$card" "$KEY.new"
   mv "$KEY.new" "$KEY"
-  rm -f "$TOKEN" "$card"
+  # The card holds the only other copy, so the key must be on disk before that copy is deleted.
+  sync "$KEY" "$STATE_DIR"
+  rm -f "$TOKEN"
+  remove_from_card "$card"
   log "installed the station key from the card"
 }
 
@@ -42,6 +116,7 @@ ensure_key() {
   [ -s "$KEY" ] && return 0
   (umask 077 && openssl genpkey -algorithm ed25519 -out "$KEY.new")
   mv "$KEY.new" "$KEY"
+  rm -f "$TOKEN"
   log "generated a station key"
 }
 
@@ -56,8 +131,20 @@ clock_synced() {
   [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]
 }
 
+# The station a stored token names: the `sub` claim in its base64url payload.
+token_station() {
+  local payload
+  payload=$(cut -d. -f2 "$TOKEN" | tr '_-' '/+')
+  while [ $((${#payload} % 4)) -ne 0 ]; do payload+='='; done
+  base64 -d <<<"$payload" 2>/dev/null | jq -r '.sub // empty' 2>/dev/null || true
+}
+
 ensure_token() {
-  [ -s "$TOKEN" ] && return 0
+  if [ -s "$TOKEN" ]; then
+    [ "$(token_station)" = "ed25519:$(public_key)" ] && return 0
+    log "the stored station token is for another key, replacing it"
+    rm -f "$TOKEN"
+  fi
   if ! clock_synced; then
     log "waiting for the clock to sync before asking for a station token"
     return 1
@@ -79,9 +166,11 @@ ensure_token() {
     log "station token request failed: $response"
     return 1
   fi
-  token=$(jq -r '.token // empty' <<<"$response")
+  # `signed` says aiscast checked the signature and now refuses unsigned requests for this key. A token from a
+  # server that ignored the signature would leave the station open to anyone who knows its public key.
+  token=$(jq -r 'select(.signed == true) | .token // empty' <<<"$response")
   if [[ $token != ak1.* ]]; then
-    log "station token request returned no token"
+    log "station token request returned no token for a signed request"
     return 1
   fi
   (umask 077 && printf '%s\n' "$token" >"$TOKEN.new")
@@ -110,13 +199,17 @@ write_catcher_config() {
 }
 
 # The container carries a hash of its image and config as a label, so a run that finds the same hash leaves a
-# working receiver alone and a run that finds another replaces it.
+# working receiver alone and a run that finds another replaces it. A container that is restarting is waiting
+# for a receiver to be plugged in. One in any other state, such as created but never started, would stay that
+# way under Docker's restart policy, so it is replaced.
 ensure_container() {
   write_catcher_config
   local want have
   want=$( (echo "$AIS_CATCHER_IMAGE" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1)
-  have=$("$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}}' "$CONTAINER" 2>/dev/null || true)
-  [ "$want" = "$have" ] && return 0
+  have=$("$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}} {{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
+  case $have in
+  "$want running" | "$want restarting") return 0 ;;
+  esac
 
   if ! "$DOCKER" image inspect "$AIS_CATCHER_IMAGE" >/dev/null 2>&1; then
     "$DOCKER" pull --quiet "$AIS_CATCHER_IMAGE" >/dev/null
@@ -143,6 +236,7 @@ main() {
   fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
+  import_card_connections
   import_card_key
   ensure_key
   ensure_token

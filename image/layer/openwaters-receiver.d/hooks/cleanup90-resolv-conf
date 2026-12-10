@@ -1,0 +1,9 @@
+#!/bin/bash
+# mmdebstrap copies the build host's resolv.conf into the root filesystem so
+# apt can resolve mirrors, and leaves it there. On the device NetworkManager
+# writes this file once it has a connection; until then it must not point
+# at the build machine's resolver.
+set -euo pipefail
+
+rm -f "$1/etc/resolv.conf"
+install -m 0644 /dev/null "$1/etc/resolv.conf"

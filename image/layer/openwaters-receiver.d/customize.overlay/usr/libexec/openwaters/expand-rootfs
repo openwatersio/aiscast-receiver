@@ -1,0 +1,22 @@
+#!/bin/bash
+# Grows the root partition and its ext4 filesystem to the end of the boot
+# medium. The image ships with a small root partition so it flashes quickly.
+# It runs on every boot and does nothing once the partition fills the medium,
+# so a card cloned onto a larger one grows again.
+set -euo pipefail
+
+root_dev=$(findmnt -n -o SOURCE /)
+root_dev=$(readlink -f "$root_dev")
+part_name=$(basename "$root_dev")
+disk_name=$(lsblk -n -d -o PKNAME "$root_dev")
+part_num=$(cat "/sys/class/block/$part_name/partition")
+
+# growpart exits 1 when the partition already fills the disk (NOCHANGE).
+rc=0
+growpart "/dev/$disk_name" "$part_num" || rc=$?
+if [ "$rc" -gt 1 ]; then
+  echo "growpart failed with status $rc" >&2
+  exit "$rc"
+fi
+
+resize2fs "$root_dev"

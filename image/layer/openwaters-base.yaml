@@ -1,0 +1,23 @@
+# METABEGIN
+# X-Env-Layer-Name: openwaters-base
+# X-Env-Layer-Desc: Raspberry Pi OS Lite style Debian Trixie base with
+#  NetworkManager (wpa_supplicant for wifi), OpenSSH and systemd-timesyncd.
+# X-Env-Layer-Category: suite
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: debian-trixie-arm64-multi,
+#  rpi-debian-trixie,
+#  rpi-misc-utils,
+#  rpi-essential-base,
+#  rpi-misc-skel,
+#  systemd-min,
+#  network-manager,
+#  openssh-server,
+#  systemd-timesyncd,
+#  wireless-regulatory
+# METAEND
+---
+# Mirrors the built-in trixie-minbase suite, except NetworkManager replaces
+# systemd-networkd and iwd, matching what Raspberry Pi OS Lite ships.
+mmdebstrap:
+  packages:
+    - wpasupplicant
