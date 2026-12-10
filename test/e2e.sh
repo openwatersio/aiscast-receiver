@@ -118,10 +118,18 @@ printf '[connection]\nid=Harbor\ntype=wifi\n' >"$WORK/card/harbor.nmconnection"
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a connection file on the card failed"; }
 [ ! -e "$WORK/card/harbor.nmconnection" ] || fail "connection file left on the card"
 [ "$(in_state stat -c '%a %U' /state/nm/harbor.nmconnection)" = "600 root" ] || fail "connection file not installed for root only"
-grep -qx 'connection reload' "$WORK/stub/nmcli.calls" || fail "NetworkManager was not told to reload"
+grep -qx 'connection load /state/nm/harbor.nmconnection' "$WORK/stub/nmcli.calls" || fail "NetworkManager was not told to load the connection"
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after installing a connection failed"; }
-[ "$(grep -c reload "$WORK/stub/nmcli.calls")" = 1 ] || fail "NetworkManager reloaded with nothing new on the card"
+[ "$(grep -c load "$WORK/stub/nmcli.calls")" = 1 ] || fail "NetworkManager loaded a connection with nothing new on the card"
 pass "a connection file on the card is installed for NetworkManager and removed from the card"
+
+printf 'broken\n' >"$WORK/card/harbor.nmconnection"
+printf 'broken\n' >"$WORK/card/other.nmconnection"
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "a connection file NetworkManager refused stopped the run"; }
+[ -e "$WORK/card/harbor.nmconnection" ] && [ -e "$WORK/card/other.nmconnection" ] || fail "a refused connection file was taken off the card"
+in_state grep -q Harbor /state/nm/harbor.nmconnection || fail "a refused connection file replaced a working one"
+rm "$WORK/card/harbor.nmconnection" "$WORK/card/other.nmconnection"
+pass "a connection file NetworkManager refuses stays on the card and replaces nothing"
 
 runs_before_card=$(runs)
 openssl genpkey -algorithm ed25519 -out "$WORK/card/station.key"

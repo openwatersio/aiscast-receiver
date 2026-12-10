@@ -1,2 +1,6 @@
 #!/usr/bin/env bash
+# Stands in for nmcli: records each call, and refuses to load a connection file that contains "broken".
 echo "$*" >>"$STUB_DIR/nmcli.calls"
+if [ "$1 $2" = "connection load" ] && grep -q broken "$3"; then
+  exit 1
+fi

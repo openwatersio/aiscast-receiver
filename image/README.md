@@ -8,14 +8,14 @@ This directory builds the Open Waters receiver's SD card image: Raspberry Pi OS 
 image/build.sh
 ```
 
-The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>-<commit>[-dirty][-dev][-card].img.xz`, where `-dirty` marks a build from a working tree with uncommitted changes, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
+The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>-<commit>[-dirty][-dev][-card-<name>].img.xz`, where `-dirty` marks a build from a working tree with uncommitted changes, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
 
 `build.sh` runs on the Mac and re-executes itself inside an OrbStack Linux machine, because rpi-image-gen supports only Debian Bookworm or Trixie arm64 build hosts. It also runs directly on such a host. Inside the machine it clones rpi-image-gen into `/srv/openwaters-build/rpi-image-gen`, checks out the commit pinned in `build.sh`, installs rpi-image-gen's host dependencies once per pinned commit, and builds in `/srv/openwaters-build/work`. The work tree lives on the machine's own disk because the build runs in a rootless podman user namespace that needs a native Linux filesystem, and it persists between builds because it holds host tools rpi-image-gen compiles on first use. On first run `build.sh` also gives the build user a subordinate UID/GID range (`/etc/subuid`, `/etc/subgid`), which OrbStack does not create and the user namespace needs.
 
 Environment variables:
 
 - `OPENWATERS_DEV_SSH_PUBKEY` installs a public key (a file path or the key text) in `/home/pi/.ssh/authorized_keys` and gives `pi` passwordless sudo, so a test device is reachable over SSH. It is for development only, and the output file name gets a `-dev` suffix. Without it the image has no password and no SSH key for any account.
-- `OPENWATERS_CARD_DIR` names a directory of card customization files, `*.nmconnection` and `station.key`, to put in the `openwaters` folder on the boot partition, as if they had been copied onto a flashed card. The output file name gets a `-card` suffix. Such an image holds one card's Wi-Fi password or station key, so it is for that card only.
+- `OPENWATERS_CARD_DIR` names a directory of card customization files, `*.nmconnection` and `station.key`, to put in the `openwaters` folder on the boot partition, as if they had been copied onto a flashed card. The directory may hold nothing else. The output file name gets `-card-<directory name>` and the file is readable only by its owner. Such an image holds one card's Wi-Fi password or station key, so it is for that card only, and the uncompressed copy in the build host's work tree holds the same secrets until the next build replaces it.
 - `OPENWATERS_OUT_DIR` changes the output directory. Set it when building directly on a Debian host, where the default does not exist.
 - `OPENWATERS_BUILD_MACHINE` names a different OrbStack machine (default `receiver-build`).
 - `OPENWATERS_STATE_DIR` changes where the build host keeps the rpi-image-gen clone and work tree (default `/srv/openwaters-build`).

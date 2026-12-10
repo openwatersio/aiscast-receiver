@@ -32,8 +32,10 @@ copy_card() {
   local src=${IGconf_openwaters_card:-}
   [ -n "$src" ] || return 0
   install -d "$root/boot/firmware/openwaters"
-  find "$src" -maxdepth 1 -type f \( -name '*.nmconnection' -o -name station.key \) \
-    -exec cp {} "$root/boot/firmware/openwaters/" \;
+  # build.sh has checked the directory holds only these files. "+" makes a
+  # failed copy fail the build, which "\;" would not.
+  find "$src" -maxdepth 1 -type f ! -name '.*' \( -name '*.nmconnection' -o -name station.key \) \
+    -exec cp -t "$root/boot/firmware/openwaters/" {} +
   echo "openwaters: copied card files from $src" >&2
 }
 

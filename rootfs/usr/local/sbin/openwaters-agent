@@ -24,24 +24,49 @@ log() { echo "openwaters-agent: $*" >&2; }
 
 b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
 
+# Deletes a secret from the card. The boot partition is FAT, where a deleted file's bytes stay until they are
+# overwritten, so the file is overwritten first. Flash wear-levelling can still keep an old copy, so a card
+# that has held a secret is not safe to hand on.
+remove_from_card() {
+  shred --force --remove "$1" 2>/dev/null || rm -f "$1"
+}
+
+# Installs one connection file from the card and asks NetworkManager to load it. The card copy goes only once
+# NetworkManager has accepted the file, so a file with a mistake in it stays where its author can fix it, and
+# a load that fails because NetworkManager is not up yet is tried again on the next run. NetworkManager
+# ignores a connection file unless root owns it and nobody else can read it.
+import_card_connection() {
+  local card=$1 name dest
+  name=$(basename "$card")
+  dest=$NM_CONNECTIONS_DIR/$name
+  rm -f "$dest.replaced"
+  if [ -e "$dest" ]; then
+    cp -p "$dest" "$dest.replaced" || return 1
+  fi
+  if install -m 600 -o root -g root "$card" "$dest" && nmcli connection load "$dest"; then
+    rm -f "$dest.replaced"
+    sync "$dest" "$NM_CONNECTIONS_DIR"
+    remove_from_card "$card"
+    log "installed the network connection $name from the card"
+    return 0
+  fi
+  # A connection this file replaced may be the device's only way online, so it comes back.
+  if [ -e "$dest.replaced" ]; then
+    mv "$dest.replaced" "$dest"
+    nmcli connection load "$dest" || true
+  fi
+  log "NetworkManager did not accept $name from the card, leaving it there to try again"
+  return 1
+}
+
 # A NetworkManager connection file on the card is how a device learns a Wi-Fi network before it has any way
-# online. NetworkManager ignores a connection file unless root owns it and nobody else can read it. The card
-# copy holds the password in the clear on a partition any computer can read, so it is deleted once installed.
+# online. A file that cannot be installed does not stop the run: a device on Ethernet still feeds.
 import_card_connections() {
-  local card name installed=
+  local card
   for card in "$CARD_DIR"/*.nmconnection; do
     [ -f "$card" ] || continue
-    name=$(basename "$card")
-    install -m 600 -o root -g root "$card" "$NM_CONNECTIONS_DIR/.$name.new"
-    mv "$NM_CONNECTIONS_DIR/.$name.new" "$NM_CONNECTIONS_DIR/$name"
-    sync "$NM_CONNECTIONS_DIR/$name" "$NM_CONNECTIONS_DIR"
-    rm -f "$card"
-    installed=1
-    log "installed the network connection $name from the card"
+    import_card_connection "$card" || true
   done
-  [ -n "$installed" ] || return 0
-  # NetworkManager reads new files only when told to, then joins the network by itself.
-  nmcli connection reload || log "could not tell NetworkManager about the new connection, it loads on the next boot"
 }
 
 # A private key on the card is someone choosing this station's identity, so it replaces any key the device
@@ -59,7 +84,8 @@ import_card_key() {
   mv "$KEY.new" "$KEY"
   # The card holds the only other copy, so the key must be on disk before that copy is deleted.
   sync "$KEY" "$STATE_DIR"
-  rm -f "$TOKEN" "$card"
+  rm -f "$TOKEN"
+  remove_from_card "$card"
   log "installed the station key from the card"
 }
 

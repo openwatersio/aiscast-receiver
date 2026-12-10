@@ -15,8 +15,9 @@
 #                              (*.nmconnection, station.key) to put in the
 #                              openwaters folder on the boot partition, as
 #                              if copied onto a flashed card. The output
-#                              file name gets a -card suffix, because the
-#                              image then holds that card's secrets.
+#                              file name gets -card-<directory name>, and
+#                              the file is readable only by its owner,
+#                              because the image holds that card's secrets.
 #   OPENWATERS_OUT_DIR         Output directory
 #                              (default /Volumes/Work/aiscast-receiver-build/out)
 #   OPENWATERS_BUILD_MACHINE   OrbStack machine name (default receiver-build)
@@ -83,6 +84,34 @@ if [ -n "$card_dir" ]; then
     exit 1
   fi
   card_dir=$(cd "$card_dir" && pwd)
+  # Only these names are read on the device, so anything else is a mistake,
+  # such as a hidden extension or a file in a subfolder.
+  card_files=0
+  for f in "$card_dir"/* "$card_dir"/.[!.]*; do
+    [ -e "$f" ] || continue
+    case $(basename "$f") in
+    .DS_Store) ;;
+    .*)
+      echo "build.sh: $f is hidden, and the device would not read it" >&2
+      exit 1
+      ;;
+    *.nmconnection | station.key)
+      if [ ! -f "$f" ] || [ -L "$f" ] || [ ! -r "$f" ]; then
+        echo "build.sh: $f is not a readable regular file" >&2
+        exit 1
+      fi
+      card_files=$((card_files + 1))
+      ;;
+    *)
+      echo "build.sh: $f is not a *.nmconnection file or station.key" >&2
+      exit 1
+      ;;
+    esac
+  done
+  if [ "$card_files" = 0 ]; then
+    echo "build.sh: OPENWATERS_CARD_DIR holds no *.nmconnection file or station.key" >&2
+    exit 1
+  fi
 fi
 
 if [ "$(uname -s)" = Darwin ]; then
@@ -171,7 +200,8 @@ fi
 if [ -n "$card_dir" ]; then
   echo "build.sh: putting the files in $card_dir on the card" >&2
   overrides+=("IGconf_openwaters_card=$card_dir")
-  suffix=$suffix-card
+  # Named after the directory, so images for two cards never share a name.
+  suffix=$suffix-card-$(basename "$card_dir" | tr -c 'A-Za-z0-9._\n-' '_')
 fi
 
 # The work tree persists between builds because it holds the host tools
@@ -196,6 +226,10 @@ name=openwaters-receiver-$version$suffix.img.xz
 
 mkdir -p "$OUT_DIR"
 xz -T4 -6 -c "$img" > "$OUT_DIR/$name.partial"
+# An image with card files holds a Wi-Fi password or a station key.
+if [ -n "$card_dir" ]; then
+  chmod 600 "$OUT_DIR/$name.partial"
+fi
 mv "$OUT_DIR/$name.partial" "$OUT_DIR/$name"
 (cd "$OUT_DIR" && sha256sum "$name" > "$name.sha256")
 
