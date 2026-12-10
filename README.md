@@ -9,6 +9,7 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
   - [agent.conf](rootfs/etc/openwaters/agent.conf): the aiscast URL and the pinned AIS-catcher image.
 - [image/](image/): the rpi-image-gen configuration and build script for the golden image. [image/README.md](image/README.md) covers the build host.
 - [test/](test/): the end-to-end test.
+- [docs/flashing.md](docs/flashing.md): how to write the image to a card with Raspberry Pi Imager, for the people who receive a kit.
 
 ## How a device feeds
 
