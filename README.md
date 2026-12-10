@@ -1,6 +1,6 @@
 # aiscast-receiver
 
-The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](https://openwaters.io/ais/) with no setup. Flash a card, plug in an SDR and power, and the device creates its own station identity and starts feeding.
+The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](https://openwaters.io/ais/) with no setup. Flash a card, plug in an SDR, Ethernet and power, and the device creates its own station identity and starts feeding.
 
 ## Layout
 
@@ -16,7 +16,7 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
 2. Once the clock has synced, the device signs a `POST /v1/keys` request to aiscast with that key and stores the station token it gets back. The station's ID is `ed25519:<public key>`.
 3. The device pulls the AIS-catcher image named in `agent.conf`, pinned by digest, and runs it with a config that publishes NMEA to aiscast over `wssmqtt://` with the token as the MQTT password. AIS-catcher opens the first SDR it finds.
 
-The agent runs again every two minutes and restarts AIS-catcher only when the image or its config changes.
+The agent runs again every two minutes. It replaces the AIS-catcher container when the image or its config changes, or when the container is neither running nor restarting, and it mints a new token when the stored one names another key.
 
 ## Testing
 
@@ -24,12 +24,12 @@ The agent runs again every two minutes and restarts AIS-catcher only when the im
 AISCAST_SRC=~/code/aiscast test/e2e.sh
 ```
 
-The test builds aiscast from that checkout and runs it locally with a throwaway issuer key. It runs the agent in a Debian Trixie container with a stub `docker`, then starts the pinned AIS-catcher image with the config the agent wrote and a UDP input in place of a radio, and checks that the station shows up in aiscast's `/v1/stations`. It needs Go, Docker, `jq` and `shellcheck`-clean scripts:
+The test builds aiscast from that checkout and runs it locally with a throwaway issuer key. It runs the agent in a Debian Trixie container with a stub `docker`, then starts the pinned AIS-catcher image with a copy of the config the agent wrote, with a UDP input in place of a radio, and checks that the station shows up in aiscast's `/v1/stations`. It needs Go, Docker, `jq` and `shellcheck`-clean scripts:
 
 ```sh
-shellcheck rootfs/usr/local/sbin/openwaters-agent test/e2e.sh test/stubs/*
+shellcheck rootfs/usr/local/sbin/openwaters-agent test/e2e.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
 ```
 
-The test does not cover an SDR, TLS to the production server, or the image booting on a Pi. Those are checked on hardware.
+The test runs on macOS with Docker. It does not cover the agent's own `docker run` command, an SDR, TLS to the production server, or the image booting on a Pi. Those are checked on hardware.
 
 Comments explain why, not what, and docs describe the current state.

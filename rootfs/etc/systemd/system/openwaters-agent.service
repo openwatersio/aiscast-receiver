@@ -5,4 +5,6 @@ After=network-online.target docker.service time-sync.target
 
 [Service]
 Type=oneshot
+# A oneshot has no start timeout by default, and a stalled image pull would block every later run.
+TimeoutStartSec=20min
 ExecStart=/usr/local/sbin/openwaters-agent

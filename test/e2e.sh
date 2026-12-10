@@ -50,6 +50,11 @@ agent() {
     -e STUB_DIR=/stub -e PATH=/stubs:/usr/local/sbin:/usr/bin:/bin \
     openwaters-agent-test openwaters-agent
 }
+# Changes the device's state from inside the container, where the agent sees it at once. A file deleted from
+# the host can linger in the Docker VM's view of the shared directory.
+in_state() {
+  docker run --rm -v "$WORK/state:/state" openwaters-agent-test "$@"
+}
 runs() { grep -c '^run ' "$WORK/stub/docker.calls" 2>/dev/null || true; }
 
 echo no >"$WORK/stub/clock"
@@ -67,7 +72,7 @@ pub=$(openssl pkey -in "$WORK/state/station.key" -pubout -outform DER | tail -c 
 sub=$(cut -d. -f2 <<<"$token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
 [ "$sub" = "ed25519:$pub" ] || fail "token sub is $sub, want ed25519:$pub"
 [ "$(runs)" = 1 ] || fail "AIS-catcher started $(runs) times, want 1"
-[ "$(stat -f %Lp "$WORK/state/station.key" 2>/dev/null || stat -c %a "$WORK/state/station.key")" = 600 ] || fail "station key is not mode 600"
+[ "$(stat -c %a "$WORK/state/station.key" 2>/dev/null || stat -f %Lp "$WORK/state/station.key")" = 600 ] || fail "station key is not mode 600"
 pass "mints a signed token for its key and starts AIS-catcher"
 
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "second run failed"; }
@@ -75,6 +80,32 @@ agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "second run failed"; 
 [ "$(runs)" = 1 ] || fail "second run restarted AIS-catcher"
 pass "a second run changes nothing"
 
+for state in created exited; do
+  echo "$state" >"$WORK/stub/state"
+  before=$(runs)
+  agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a $state container failed"; }
+  [ "$(runs)" = $((before + 1)) ] || fail "a $state container was left alone"
+done
+echo restarting >"$WORK/stub/state"
+before=$(runs)
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a restarting container failed"; }
+[ "$(runs)" = "$before" ] || fail "a container waiting for a receiver was replaced"
+rm "$WORK/stub/state"
+pass "a container that is not running is replaced, and one waiting for a receiver is left alone"
+
+in_state rm /state/station.key
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after losing the key failed"; }
+pub=$(openssl pkey -in "$WORK/state/station.key" -pubout -outform DER | tail -c 32 | b64url)
+sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
+[ "$sub" = "ed25519:$pub" ] || fail "a new key kept the old station's token"
+in_state openssl genpkey -algorithm ed25519 -out /state/station.key
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a token for another key failed"; }
+pub=$(openssl pkey -in "$WORK/state/station.key" -pubout -outform DER | tail -c 32 | b64url)
+sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
+[ "$sub" = "ed25519:$pub" ] || fail "a token for another key was kept"
+pass "a token that does not belong to the key is replaced"
+
+runs_before_card=$(runs)
 openssl genpkey -algorithm ed25519 -out "$WORK/card/station.key"
 card_pub=$(openssl pkey -in "$WORK/card/station.key" -pubout -outform DER | tail -c 32 | b64url)
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a card key failed"; }
@@ -82,7 +113,7 @@ agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a card key 
 token=$(cat "$WORK/state/station.token")
 sub=$(cut -d. -f2 <<<"$token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
 [ "$sub" = "ed25519:$card_pub" ] || fail "token sub is $sub, want the card key ed25519:$card_pub"
-[ "$(runs)" = 2 ] || fail "AIS-catcher not restarted for the new token"
+[ "$(runs)" -gt "$runs_before_card" ] || fail "AIS-catcher not restarted for the new token"
 pass "a key on the card becomes the station and is removed from the card"
 
 echo garbage >"$WORK/card/station.key"
@@ -96,6 +127,7 @@ agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with an RSA card
 pass "a card key that is not Ed25519 is ignored"
 
 # The real AIS-catcher image with the agent's config, plus a UDP input in place of a radio.
+# shellcheck source=/dev/null
 image=$(. "$REPO/rootfs/etc/openwaters/agent.conf" && echo "$AIS_CATCHER_IMAGE")
 jq '.receiver = [{input: "udp", udpserver: {server: "0.0.0.0", port: "9999"}}]' "$WORK/state/ais-catcher/config.json" >"$WORK/catcher.json"
 docker run --detach --name openwaters-e2e-catcher --add-host host.docker.internal:host-gateway \

@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Stands in for docker: records each call and remembers the label of the container it was last asked to run.
+# The container's state is "running" unless the test writes another to $STUB_DIR/state.
 echo "$*" >>"$STUB_DIR/docker.calls"
 case $1 in
 inspect)
-  [ -f "$STUB_DIR/label" ] && cat "$STUB_DIR/label"
+  [ -f "$STUB_DIR/label" ] || exit 1
+  echo "$(cat "$STUB_DIR/label") $(cat "$STUB_DIR/state" 2>/dev/null || echo running)"
   ;;
 image) exit 1 ;;
 run)
   for arg in "$@"; do
     case $arg in io.openwaters.spec=*) echo "${arg#*=}" >"$STUB_DIR/label" ;; esac
   done
+  rm -f "$STUB_DIR/state"
   ;;
 esac
