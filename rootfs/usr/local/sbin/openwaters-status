@@ -20,12 +20,22 @@ AISCAST_URL=${AISCAST_URL%/}
 # talks to this host for its updates.
 : "${INTERNET_CHECK_URL:=http://deb.debian.org/}"
 
-# /run is empty after every boot, so the page's files are put back each time.
 mkdir -p "$UI_DIR/static"
-cp -r "$UI_SOURCE/." "$UI_DIR/" 2>/dev/null
+# The timer and the setup watcher both run this, and two writers must not interleave.
+exec 7>"$RUN_DIR/status.lock"
+flock 7
+
+# /run is empty after every boot, so the page's files are put back when missing or changed. Each is renamed
+# into place, because the page may be read at any moment.
+(cd "$UI_SOURCE" && find . -type f) | while read -r f; do
+  if ! cmp -s "$UI_SOURCE/$f" "$UI_DIR/$f"; then
+    mkdir -p "$(dirname "$UI_DIR/$f")"
+    cp "$UI_SOURCE/$f" "$UI_DIR/$f.new" && mv "$UI_DIR/$f.new" "$UI_DIR/$f"
+  fi
+done
 
 reachable() {
-  curl --silent --output /dev/null --max-time 8 "$1"
+  curl --silent --output /dev/null --max-time 8 "$@"
 }
 
 station=
@@ -43,23 +53,26 @@ if [ -e "$RUN_DIR/setup" ]; then
   name=OpenWaters-${short_id:-SETUP}
 else
   # Ethernet is listed first when both are up, because it is the connection NetworkManager routes over.
-  while IFS=: read -r type state connection device; do
-    [ "$state" = connected ] || continue
+  # The connection's name comes last because it may hold a colon, which nmcli escapes.
+  while IFS=: read -r type state device connection; do
+    case $state in connected*) ;; *) continue ;; esac
     case $type in
     ethernet | wifi)
       mode=$type
-      name=$connection
+      name=${connection//\\:/:}
+      name=${name//\\\\/\\}
       address=$(nmcli -g IP4.ADDRESS device show "$device" 2>/dev/null | head -n 1 | cut -d/ -f1)
       [ "$type" = ethernet ] && break
       ;;
     esac
-  done < <(nmcli -t -f TYPE,STATE,CONNECTION,DEVICE device 2>/dev/null | sort)
+  done < <(nmcli -t -f TYPE,STATE,DEVICE,CONNECTION device 2>/dev/null | sort)
 fi
 
 open_waters=false
 internet=false
 if [ "$mode" != setup ] && [ "$mode" != offline ]; then
-  if reachable "$AISCAST_URL/health"; then
+  # Open Waters answers its health check with an error status when it is not taking data.
+  if reachable --fail "$AISCAST_URL/health"; then
     open_waters=true
     internet=true
   elif reachable "$INTERNET_CHECK_URL"; then
@@ -85,7 +98,13 @@ devices=$(lsusb 2>/dev/null | grep -vi ' hub' | sed -E 's/^Bus [0-9]+ Device [0-
 
 tailscale=$(tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)
 
-agent_result=$(systemctl show openwaters-agent.service --property Result --value 2>/dev/null)
+# The agent is a oneshot that a timer starts. Its last result says nothing before the first run has ended
+# or while a run is going, and then the reading is unknown.
+agent_ok=null
+agent_state=$(systemctl show openwaters-agent.service --property ActiveState,Result,ExecMainExitTimestampMonotonic 2>/dev/null)
+if ! grep -qx 'ActiveState=activating' <<<"$agent_state" && ! grep -qx 'ExecMainExitTimestampMonotonic=0' <<<"$agent_state" && [ -n "$agent_state" ]; then
+  if grep -qx 'Result=success' <<<"$agent_state"; then agent_ok=true; else agent_ok=false; fi
+fi
 agent_message=$(journalctl --unit openwaters-agent.service --lines 1 --output cat 2>/dev/null | sed 's/^openwaters-agent: //')
 
 jq -n \
@@ -97,7 +116,7 @@ jq -n \
   --argjson detected "$detected" --argjson devices "${devices:-[]}" \
   --arg catcher "$catcher" --argjson stats "$stats" \
   --arg tailscale "$tailscale" \
-  --arg agent_result "$agent_result" --arg agent_message "$agent_message" '
+  --argjson agent_ok "$agent_ok" --arg agent_message "$agent_message" '
   def blank: if . == "" then null else . end;
   {
     updated: $updated,
@@ -114,5 +133,6 @@ jq -n \
       messages_last_minute: ($stats | .last_minute.count? // null)
     },
     tailscale: ($tailscale | blank),
-    agent: {ok: ($agent_result == "success"), message: ($agent_message | blank)}
-  }' >"$UI_DIR/static/status.json.new" && mv "$UI_DIR/static/status.json.new" "$UI_DIR/static/status.json"
+    agent: {ok: $agent_ok, message: ($agent_message | blank)}
+  }' >"$UI_DIR/static/status.json.new" && chmod 644 "$UI_DIR/static/status.json.new" &&
+  mv "$UI_DIR/static/status.json.new" "$UI_DIR/static/status.json"

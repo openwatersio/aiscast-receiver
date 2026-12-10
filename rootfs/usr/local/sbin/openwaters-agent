@@ -242,6 +242,9 @@ main() {
   fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
+  # openwaters-start-over removes what this run writes, so the two never run at once.
+  exec 8>"$STATE_DIR/.lock"
+  flock 8
   import_card_connections
   import_card_key
   ensure_key

@@ -56,6 +56,19 @@
 # X-Env-Var-wifi_connect_sha256-Valid: string
 # X-Env-Var-wifi_connect_sha256-Set: y
 #
+# X-Env-Var-wifi_connect_license_url: https://raw.githubusercontent.com/balena-os/wifi-connect/v4.11.91/LICENSE
+# X-Env-Var-wifi_connect_license_url-Desc: wifi-connect's license, which
+#  ships in the image beside the binary.
+# X-Env-Var-wifi_connect_license_url-Required: n
+# X-Env-Var-wifi_connect_license_url-Valid: string
+# X-Env-Var-wifi_connect_license_url-Set: y
+#
+# X-Env-Var-wifi_connect_license_sha256: 39445b459f86621683f9731fb6a7d070819dc379840e8ef52f62bb1c68942291
+# X-Env-Var-wifi_connect_license_sha256-Desc: SHA-256 of that license file.
+# X-Env-Var-wifi_connect_license_sha256-Required: n
+# X-Env-Var-wifi_connect_license_sha256-Valid: string
+# X-Env-Var-wifi_connect_license_sha256-Set: y
+#
 # X-Env-Var-tailscale_sources: ${DOTD}/tailscale-trixie.sources
 # X-Env-Var-tailscale_sources-Desc: Tailscale apt source template.
 # X-Env-Var-tailscale_sources-Required: n

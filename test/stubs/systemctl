@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Stands in for systemctl: records each call.
+# Stands in for systemctl: records each call. "show" reports an agent whose last run succeeded, unless the
+# test writes other properties to $STUB_DIR/systemctl.show.
 echo "$*" >>"$STUB_DIR/systemctl.calls"
-[ "$1" = show ] && echo success
+if [ "$1" = show ]; then
+  cat "$STUB_DIR/systemctl.show" 2>/dev/null || printf 'ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=123\n'
+fi
 exit 0

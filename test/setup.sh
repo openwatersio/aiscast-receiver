@@ -21,6 +21,7 @@ docker build --quiet --tag openwaters-agent-test "$REPO/test" >/dev/null
 cat >"$WORK/agent.conf" <<CONF
 AISCAST_URL=http://127.0.0.1:9
 STATE_DIR=/state
+NM_CONNECTIONS_DIR=/state/nm
 RUN_DIR=/run/openwaters
 VERSION_FILE=/etc/openwaters/version
 CATCHER_STATS_URL=http://127.0.0.1:9/api/stat.json
@@ -36,9 +37,10 @@ docker run --detach --rm --name "$NAME" \
 dev() { docker exec "$NAME" "$@"; }
 sh() { docker exec "$NAME" bash -c "$1"; }
 
-sh 'mkdir -p /stub /state /run/openwaters-web && openssl genpkey -algorithm ed25519 -out /state/station.key'
-sh 'echo token >/state/station.token; echo cached >/state/config.json; mkdir -p /state/ais-catcher /state/replaced-connections'
-sh 'echo connected >/stub/nmcli.state; echo "wifi:connected:Harbor:wlan0" >/stub/nmcli.devices; echo label >/stub/label'
+sh 'mkdir -p /stub /state/nm /run/openwaters-web && openssl genpkey -algorithm ed25519 -out /state/station.key'
+sh 'echo token >/state/station.token; mkdir -p /state/ais-catcher /state/replaced-connections'
+sh 'printf "type=wifi\nssid=Old\n" >/state/replaced-connections/old.nmconnection; printf "type=ethernet\n" >/state/replaced-connections/wired.nmconnection'
+sh 'echo connected >/stub/nmcli.state; echo "wifi:connected:wlan0:Harbor" >/stub/nmcli.devices; echo label >/stub/label'
 sh 'printf "u1:802-11-wireless\nu2:802-3-ethernet\nu3:802-11-wireless\n" >/stub/nmcli.connections'
 
 # Status file
@@ -59,7 +61,12 @@ sh 'echo restarting >/stub/state' && dev openwaters-status
 sh 'rm /stub/state /stub/label /state/station.key; touch /run/openwaters/setup' && dev openwaters-status
 [ "$(dev jq -c '[.station, .network.mode, .network.name, .ais_catcher.state]' /run/openwaters/ui/static/status.json)" = '[null,"setup","OpenWaters-SETUP","missing"]' ] || fail "status without a key or container is $(dev cat /run/openwaters/ui/static/status.json)"
 sh 'rm /run/openwaters/setup; echo label >/stub/label; openssl genpkey -algorithm ed25519 -out /state/station.key'
-pass "the status file copes with no receiver, no key and setup mode"
+sh 'echo "wifi:connected (externally):wlan0:Bob\\: Boat" >/stub/nmcli.devices; printf "ActiveState=activating\nResult=success\nExecMainExitTimestampMonotonic=0\n" >/stub/systemctl.show' && dev openwaters-status
+[ "$(dev jq -c '[.network.name, .network.address, .agent.ok]' /run/openwaters/ui/static/status.json)" = '["Bob: Boat","192.0.2.7",null]' ] || fail "status with a colon in the network name and a running agent is $(dev cat /run/openwaters/ui/static/status.json)"
+sh 'printf "ActiveState=failed\nResult=exit-code\nExecMainExitTimestampMonotonic=5\n" >/stub/systemctl.show' && dev openwaters-status
+[ "$(dev jq -c .agent.ok /run/openwaters/ui/static/status.json)" = false ] || fail "a failed agent was not reported"
+sh 'rm /stub/systemctl.show; echo "wifi:connected:wlan0:Harbor" >/stub/nmcli.devices'
+pass "the status file copes with no receiver, no key, setup mode, odd network names and an agent mid-run"
 
 # Status page server
 docker exec --detach "$NAME" python3 /usr/local/lib/openwaters/web-server
@@ -72,16 +79,25 @@ for _ in $(seq 50); do [ "$(get http://127.0.0.1:8080/)" = 200 ] && break; sleep
 [ "$(get http://127.0.0.1:8080/networks)" = 404 ] || fail "/networks answered on the local network"
 [ "$(get --path-as-is http://127.0.0.1:8080/static/../../../etc/passwd)" != 200 ] || fail "a file outside the page was served"
 [ "$(get -X POST http://127.0.0.1:8080/connect)" = 404 ] || fail "/connect answered on the local network"
+# A page on another site that points its name at the device still sends its own name.
+[ "$(get -H "'Host: evil.example'" http://127.0.0.1:8080/)" = 421 ] || fail "a request for another host was answered"
+name=$(dev hostname)
+[ "$(get -H "'Host: $name.local'" http://127.0.0.1:8080/)" = 200 ] || fail "the device's own name was refused"
+[ "$(get -H "'Host: $name-2.local:80'" http://127.0.0.1:8080/)" = 200 ] || fail "the name avahi gives a second device was refused"
+[ "$(get -H "'Host: $name-2.evil.example'" http://127.0.0.1:8080/)" = 421 ] || fail "a lookalike host was answered"
+[ "$(sh "curl -s -I http://127.0.0.1:8080/static/app.js | grep -ci '^content-length'")" = 1 ] || fail "HEAD is not answered"
 post='-X POST http://127.0.0.1:8080/start-over'
 json="-H 'Content-Type: application/json'"
 own="-H 'X-Openwaters-Request: 1'"
 [ "$(get "$post $json -d '{}'")" = 403 ] || fail "start over accepted without the request header"
 [ "$(get "$post $own -d 'identity=true'")" = 403 ] || fail "start over accepted a form post"
+[ "$(get "$post $own $json -H 'Host: evil.example' -d '{}'")" = 421 ] || fail "start over accepted for another host"
+[ "$(get "$post $own $json -H 'Origin: http://evil.example' -d '{}'")" = 403 ] || fail "start over accepted from another origin"
 [ "$(get "$post $own $json -d 'nonsense'")" = 400 ] || fail "start over accepted a body that is not JSON"
 dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a request file"
 [ "$(get "$post $own $json -d '{\"identity\":\"yes\"}'")" = 202 ] || fail "start over was refused"
 [ "$(dev cat /run/openwaters-web/start-over)" = settings ] || fail "anything but true asked for a new identity"
-[ "$(get "$post $own $json -d '{\"identity\":true}'")" = 202 ] || fail "start over with identity was refused"
+[ "$(get "$post $own $json -H 'Origin: http://127.0.0.1:8080' -d '{\"identity\":true}'")" = 202 ] || fail "start over with identity was refused"
 [ "$(dev cat /run/openwaters-web/start-over)" = identity ] || fail "the request file is $(dev cat /run/openwaters-web/start-over)"
 pass "the status page serves only its files and takes a start over request only from itself"
 
@@ -92,7 +108,8 @@ dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 [ "$(dev cat /stub/nmcli.connections)" = "u2:802-3-ethernet" ] || fail "connections after start over: $(dev cat /stub/nmcli.connections)"
 [ "$(dev cat /state/station.key)" = "$key_before" ] || fail "start over changed the station key"
 dev test -e /state/station.token || fail "start over removed the token"
-dev test ! -e /state/config.json || fail "start over kept cached settings"
+[ "$(dev ls /state/replaced-connections)" = wired.nmconnection ] || fail "start over kept a set-aside Wi-Fi connection or removed a wired one"
+dev grep -q '^stop openwaters-agent.service' /stub/systemctl.calls || fail "start over did not stop a running agent"
 dev test ! -e /run/openwaters-web/start-over || fail "the request file was left behind"
 dev test -e /run/openwaters/setup-now || fail "start over did not ask for the setup access point"
 pass "start over forgets Wi-Fi and settings and keeps the station"
@@ -108,29 +125,69 @@ dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 sh '[ ! -e /state/station.key ] && [ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ]' || fail "start over with identity left the station behind"
 dev grep -q '^rm --force ais-catcher' /stub/docker.calls || fail "the old station's AIS-catcher was left running"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not asked to make a new station"
+dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not started again"
 dev openwaters-start-over --bogus 2>/dev/null && fail "an unknown option was accepted"
 pass "start over with identity removes the station key, token and feeder"
 
 # Setup watcher
-watch() { docker exec -e NETWATCH_ONCE=1 -e POLL=15 "$@" "$NAME" openwaters-netwatch 2>/dev/null; }
+watch() { docker exec -e NETWATCH_ONCE=1 -e POLL=15 -e SETUP_POLL=1 "$@" "$NAME" openwaters-netwatch 2>/dev/null; }
 calls() { sh 'cat /stub/wifi-connect.calls 2>/dev/null | wc -l'; }
-sh 'openssl genpkey -algorithm ed25519 -out /state/station.key; rm -f /stub/systemctl.calls /run/openwaters/setup-now; echo "wifi:connected:Harbor:wlan0" >/stub/nmcli.devices'
+sh 'rm -f /stub/systemctl.calls /run/openwaters/setup-now; echo "wifi:connected:wlan0:Harbor" >/stub/nmcli.devices; echo "u1:802-11-wireless" >/stub/nmcli.connections'
+sh 'printf "[connection]\ntype=wifi\n\n[wifi]\nssid=Harbor\n" >/state/nm/harbor.nmconnection'
 watch
 [ "$(calls)" = 0 ] || fail "the access point started while online"
 sh 'echo disconnected >/stub/nmcli.state'
-watch -e OFFLINE_GRACE=30 -e NEW_GRACE=30
+watch -e OFFLINE_GRACE=30
 [ "$(calls)" = 0 ] || fail "the access point started before the wait was over"
-watch -e OFFLINE_GRACE=15 -e NEW_GRACE=15
+watch -e OFFLINE_GRACE=15
 [ "$(calls)" = 1 ] || fail "the access point did not start when offline"
+dev grep -q -- "--portal-ssid OpenWaters-SETUP " /stub/wifi-connect.calls || fail "with no key the access point was named: $(dev cat /stub/wifi-connect.calls)"
+sh 'openssl genpkey -algorithm ed25519 -out /state/station.key; rm /stub/systemctl.calls'
+watch -e OFFLINE_GRACE=15
 id=$(sh 'openssl pkey -in /state/station.key -pubout -outform DER | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F')
 dev grep -q -- "--portal-ssid OpenWaters-$id --ui-directory /run/openwaters/ui" /stub/wifi-connect.calls || fail "wifi-connect was run as: $(dev cat /stub/wifi-connect.calls)"
+[ "$(dev jq -r .short_id /run/openwaters/ui/static/status.json)" = "$id" ] || fail "the status page and the access point disagree on the short ID"
 [ "$(dev grep -c 'openwaters-web.service' /stub/systemctl.calls)" = 2 ] || fail "the status page was not stopped for the access point and started after"
 dev test ! -e /run/openwaters/setup || fail "setup mode was left on"
-sh 'echo "ethernet:connected:Wired:eth0" >/stub/nmcli.devices'
-watch -e OFFLINE_GRACE=15 -e NEW_GRACE=15
-[ "$(calls)" = 1 ] || fail "the access point started on a device with no Wi-Fi"
-sh 'echo connected >/stub/nmcli.state; echo "wifi:connected:Harbor:wlan0" >/stub/nmcli.devices; touch /run/openwaters/setup-now'
+pass "the watcher starts the access point when offline, named after the station"
+
+# With a saved network the short wait for a new receiver does not apply, and without one it does.
+watch -e OFFLINE_GRACE=30 -e NEW_GRACE=15
+[ "$(calls)" = 2 ] || fail "a receiver with a saved network used the wait for a new one"
+sh ': >/stub/nmcli.connections'
+watch -e OFFLINE_GRACE=30 -e NEW_GRACE=15
+[ "$(calls)" = 3 ] || fail "a receiver with no saved network waited the long wait"
+sh 'echo "u1:802-11-wireless" >/stub/nmcli.connections'
+
+# wifi-connect removes a network's saved connection before it tries a new password.
+sh 'echo /state/nm/harbor.nmconnection >/stub/wifi-connect.delete'
+watch -e OFFLINE_GRACE=15
+dev grep -q '^ssid=Harbor' /state/nm/harbor.nmconnection || fail "a saved connection lost during setup was not put back"
+dev test ! -e /state/setup-connections || fail "the copies of saved connections were left behind"
+sh 'rm /stub/wifi-connect.delete'
+pass "a saved connection that setup removed and did not replace is put back"
+
+# A watcher stopped partway leaves setup mode on and the status page stopped; the next one clears it.
+sh 'touch /run/openwaters/setup; echo connected >/stub/nmcli.state; rm /stub/systemctl.calls'
 watch
-[ "$(calls)" = 2 ] || fail "a start over request did not start the access point"
+dev test ! -e /run/openwaters/setup || fail "setup mode left by a stopped watcher was not cleared"
+dev grep -q '^start openwaters-web.service' /stub/systemctl.calls || fail "the status page was not started again"
+
+sh 'echo disconnected >/stub/nmcli.state; echo "ethernet:disconnected:eth0:" >/stub/nmcli.devices'
+before=$(calls)
+watch -e OFFLINE_GRACE=15
+[ "$(calls)" = "$before" ] || fail "the access point started on a device with no Wi-Fi"
+
+# A cable plugged in while the access point is up closes it, unless a person asked for setup.
+sh 'printf "wifi:disconnected:wlan0:\nethernet:connected:eth0:Wired\n" >/stub/nmcli.devices; echo 60 >/stub/wifi-connect.stay'
+start=$(date +%s)
+watch -e OFFLINE_GRACE=15
+[ $(($(date +%s) - start)) -lt 30 ] || fail "the access point stayed up after a wired connection came up"
+sh 'echo 3 >/stub/wifi-connect.stay; echo connected >/stub/nmcli.state; touch /run/openwaters/setup-now'
+before=$(calls)
+start=$(date +%s)
+watch
+[ "$(calls)" = $((before + 1)) ] || fail "a start over request did not start the access point"
+[ $(($(date +%s) - start)) -ge 3 ] || fail "a wired connection closed an access point a person asked for"
 dev test ! -e /run/openwaters/setup-now || fail "the start over request was not cleared"
-pass "the watcher starts the access point when offline or asked, and only with Wi-Fi"
+pass "the watcher recovers from a stop, needs Wi-Fi, and yields to a cable unless asked"

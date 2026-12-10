@@ -56,8 +56,19 @@ install_wifi_connect() {
   echo "$sum  $tmp/wifi-connect.tar.gz" | sha256sum --check --quiet
   tar -C "$tmp" -xzf "$tmp/wifi-connect.tar.gz" wifi-connect
   install -m 755 -o 0 -g 0 "$tmp/wifi-connect" "$root/usr/local/sbin/wifi-connect"
+  # The release archive holds only the binary, and its Apache license asks for a copy of the license to
+  # go with it.
+  curl -fsSL --retry 3 -o "$tmp/LICENSE" "${IGconf_openwaters_wifi_connect_license_url:?}"
+  echo "${IGconf_openwaters_wifi_connect_license_sha256:?}  $tmp/LICENSE" | sha256sum --check --quiet
+  install -D -m 644 -o 0 -g 0 "$tmp/LICENSE" "$root/usr/share/doc/wifi-connect/LICENSE"
   rm -rf "$tmp"
   echo "openwaters: installed wifi-connect from $url" >&2
+}
+
+# The overlay brings sysusers.d entries after the packages that would have created their users, and the
+# first boot only creates users when /etc is marked as needing an update.
+create_users() {
+  chroot "$root" systemd-sysusers
 }
 
 write_version() {
@@ -108,6 +119,7 @@ hold_boot_packages() {
 
 copy_rootfs
 copy_card
+create_users
 install_wifi_connect
 write_version
 enable_units

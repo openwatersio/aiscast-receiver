@@ -9,6 +9,12 @@
   var lastStatus = null;
   var pollFailed = false;
   var chosen = null; // { ssid, security, other }
+  // True when this page is served by the receiver's own setup network, where the device clock is usually wrong.
+  var setupMode = false;
+  var RETRY_MS = 1000;
+  var RETRIES = 3;
+  var NETWORKS_POLL_MS = 3000;
+  var REQUEST_TIMEOUT_MS = 5000;
 
   // Everything that comes from JSON or a network name goes through textContent, never innerHTML.
   function el(tag, text, cls) {
@@ -38,6 +44,11 @@
     return id ? "OpenWaters-" + id : "OpenWaters";
   }
 
+  // A new station identity changes the short ID, and the setup network's name is built from it, so the current name would be wrong.
+  function newApDescription() {
+    return "a network whose name starts with OpenWaters- and ends in a new four-character code";
+  }
+
   // ---- Status ----
 
   function verdict(s) {
@@ -50,9 +61,11 @@
     if (get(s, ["open_waters"]) === false) return ["Cannot reach Open Waters", "bad"];
     var state = get(s, ["ais_catcher", "state"]);
     if (state === "restarting") return ["The radio software is restarting", "warn"];
-    if (state === "missing") return ["The radio software is not running", "bad"];
-    if (get(s, ["agent", "ok"]) === false) return ["Not sending to Open Waters", "bad"];
-    if (state === "running" && get(s, ["agent", "ok"]) === true) return ["Feeding Open Waters", "ok"];
+    var agentOk = get(s, ["agent", "ok"]);
+    // A null agent result means the device software has not finished a run yet. On first boot the radio software is still being downloaded, which can take several minutes, so that is not an error.
+    if (state === "missing") return agentOk === null ? ["Starting up", "neutral"] : ["The radio software is not running", "bad"];
+    if (agentOk === false) return ["Not sending to Open Waters", "bad"];
+    if (state === "running" && agentOk !== false) return ["Feeding Open Waters", "ok"];
     return ["Working, but the status is incomplete", "warn"];
   }
 
@@ -113,6 +126,8 @@
     document.title = shortId() ? "Receiver " + shortId() + " - Open Waters" : "Open Waters receiver";
 
     var detected = get(s, ["receiver", "detected"]);
+    // The device clock is usually wrong on the setup network (no network time, no clock battery), so its age would be a false warning.
+    var inSetup = setupMode || get(s, ["network", "mode"]) === "setup";
     var updated = s ? ago(get(s, ["updated"])) : { text: UNKNOWN, old: false };
     var updatedText = updated.text;
     if (pollFailed) {
@@ -125,9 +140,9 @@
       ["Radio receiver", yesNo(detected, "Found", "Not found")],
       ["Messages heard", messagesText(s)],
       ["Remote access", remoteText(s)],
-      ["Software version", get(s, ["version"]) || UNKNOWN],
-      ["Last updated", updatedText, updated.old || pollFailed]
+      ["Software version", get(s, ["version"]) || UNKNOWN]
     ];
+    if (!inSetup) rows.push(["Last updated", updatedText, updated.old || pollFailed]);
     var list = $("readings");
     list.textContent = "";
     rows.forEach(function (r) {
@@ -156,13 +171,13 @@
       link.hidden = true;
     }
 
-    var ap = apName();
-    Array.prototype.forEach.call(document.querySelectorAll(".ap-name"), function (n) { n.textContent = ap; });
-    $("waiting-ap").textContent = ap;
+    $("waiting-ap").textContent = apName();
+    updateResetText();
   }
 
-  function poll() {
-    fetch("/static/status.json?t=" + Date.now(), { cache: "no-store" })
+  // Resolves to the parsed status, or null when it cannot be read. Keeps the last good status on failure.
+  function loadStatus() {
+    return timedFetch("/static/status.json?t=" + Date.now())
       .then(function (r) {
         if (!r.ok) throw new Error("status " + r.status);
         return r.json();
@@ -170,32 +185,56 @@
       .then(function (data) {
         lastStatus = data && typeof data === "object" ? data : null;
         pollFailed = false;
+        return lastStatus;
       })
-      .catch(function () { pollFailed = true; })
-      .then(function () {
-        try { renderStatus(); } catch (e) { /* a bad status file must never break the page */ }
-      });
+      .catch(function () { pollFailed = true; return null; });
+  }
+
+  function poll() {
+    loadStatus().then(function () {
+      try { renderStatus(); } catch (e) { /* a bad status file must never break the page */ }
+    });
+  }
+
+  // A request that never answers would hang mode detection, so give up after a few seconds.
+  function timedFetch(url, options) {
+    options = options || {};
+    options.cache = "no-store";
+    if (typeof AbortController === "function") {
+      var ctl = new AbortController();
+      options.signal = ctl.signal;
+      setTimeout(function () { ctl.abort(); }, REQUEST_TIMEOUT_MS);
+    }
+    return fetch(url, options);
+  }
+
+  function wait(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
   }
 
   // ---- Wi-Fi setup (only on the receiver's own setup network) ----
 
-  function loadNetworks() {
-    var msg = $("networks-msg");
-    msg.textContent = "Looking for networks...";
-    return fetch("/networks", { cache: "no-store" })
+  // Resolves to { mode: "setup", list }, { mode: "home" } for a 404, or null for any other failure.
+  function probeNetworks() {
+    return timedFetch("/networks")
       .then(function (r) {
+        if (r.status === 404) return { mode: "home" };
         if (!r.ok) throw new Error("networks " + r.status);
-        return r.json();
+        return r.json().then(function (list) {
+          if (!Array.isArray(list)) throw new Error("not a list");
+          return { mode: "setup", list: list };
+        });
       })
-      .then(function (list) {
-        if (!Array.isArray(list)) throw new Error("not a list");
-        showNetworks(list);
-        return true;
-      })
-      .catch(function () {
-        msg.textContent = "Could not get the list of networks. Try Scan again.";
-        return false;
-      });
+      .catch(function () { return null; });
+  }
+
+  // Used when the status file says this is the setup network but /networks has not answered yet.
+  function waitForNetworks() {
+    $("networks-msg").textContent = "Looking for Wi-Fi networks...";
+    probeNetworks().then(function (res) {
+      if (res && res.mode === "setup") showNetworks(res.list);
+      else if (!res) setTimeout(waitForNetworks, NETWORKS_POLL_MS);
+    });
   }
 
   function showNetworks(list) {
@@ -223,12 +262,12 @@
       li.appendChild(btn);
       ul.appendChild(li);
     });
-    $("networks-msg").textContent = count ? "Choose your Wi-Fi network." : "No networks found. Try Scan again, or use Other network.";
+    $("networks-msg").textContent = count ? "Choose your Wi-Fi network." : "No networks found. Move the receiver closer to your router, or use My network is not listed.";
   }
 
   function choose(ssid, security, other) {
     chosen = { ssid: ssid, security: security, other: other };
-    $("join-name").textContent = other ? "Other network" : ssid;
+    $("join-name").textContent = other ? "My network is not listed" : ssid;
     $("join-ssid").value = "";
     $("join-identity").value = "";
     $("join-pass").value = "";
@@ -291,7 +330,6 @@
 
   function initSetup() {
     $("setup").hidden = false;
-    $("scan").addEventListener("click", loadNetworks);
     $("other").addEventListener("click", function () { choose("", "wpa", true); });
     $("join").addEventListener("submit", submitJoin);
     $("join-cancel").addEventListener("click", backToList);
@@ -301,6 +339,12 @@
   }
 
   // ---- Start over (only on the home network) ----
+
+  function updateResetText() {
+    var span = $("reset-ap");
+    var box = $("reset-identity");
+    if (span) span.textContent = box && box.checked ? newApDescription() : "its setup network, " + apName();
+  }
 
   function initHome() {
     var mapLink = $("map-link");
@@ -312,6 +356,8 @@
     var box = $("reset-confirm");
     var result = $("reset-result");
     var go = $("reset-go");
+    $("reset-identity").addEventListener("change", updateResetText);
+    updateResetText();
 
     function toggle(show) {
       box.hidden = !show;
@@ -324,17 +370,18 @@
 
     go.addEventListener("click", function () {
       go.disabled = true;
+      var newIdentity = $("reset-identity").checked;
       result.textContent = "";
       fetch("/start-over", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Openwaters-Request": "1" },
-        body: JSON.stringify({ identity: $("reset-identity").checked })
+        body: JSON.stringify({ identity: newIdentity })
       })
         .then(function (r) {
           if (r.status !== 202) throw new Error("start-over " + r.status);
           box.hidden = true;
           open.hidden = true;
-          result.textContent = "The receiver is starting over. On your phone, join the Wi-Fi network " + apName() + " to set up Wi-Fi again. This page will stop working until then.";
+          result.textContent = "The receiver is starting over. On your phone, join " + (newIdentity ? newApDescription() : "the Wi-Fi network " + apName()) + " to set up Wi-Fi again. This page will stop working until then.";
         })
         .catch(function () {
           result.textContent = "The receiver did not start over. Nothing was changed. Try again in a moment.";
@@ -345,18 +392,28 @@
 
   // ---- Start ----
 
-  // Only the setup network answers /networks, so that is how we know where we are.
-  fetch("/networks", { cache: "no-store" })
-    .then(function (r) {
-      if (!r.ok) throw new Error("not setup");
-      return r.json();
+  // Only the setup network answers /networks, and the home server answers 404, so that is how we know where we are. Any other failure may be a passing glitch on a weak link, so retry before falling back to the status file.
+  function detect(retriesLeft) {
+    return probeNetworks().then(function (res) {
+      if (res) return res;
+      if (retriesLeft > 0) return wait(RETRY_MS).then(function () { return detect(retriesLeft - 1); });
+      return loadStatus().then(function (data) {
+        return get(data, ["network", "mode"]) === "setup" ? { mode: "setup", list: null } : { mode: "home" };
+      });
+    });
+  }
+
+  detect(RETRIES)
+    .then(function (res) {
+      if (res.mode === "setup") {
+        setupMode = true;
+        initSetup();
+        if (res.list) showNetworks(res.list);
+        else waitForNetworks();
+      } else {
+        initHome();
+      }
     })
-    .then(function (list) {
-      if (!Array.isArray(list)) throw new Error("not setup");
-      initSetup();
-      showNetworks(list);
-    })
-    .catch(function () { initHome(); })
     .then(function () {
       poll();
       setInterval(poll, POLL_MS);
