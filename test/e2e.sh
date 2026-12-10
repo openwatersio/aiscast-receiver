@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Runs the agent on Debian Trixie against a local aiscast server, then feeds that server through the pinned
+# AIS-catcher image with the config the agent wrote.
+#
+#   AISCAST_SRC=~/code/aiscast test/e2e.sh
+set -euo pipefail
+
+: "${AISCAST_SRC:?set AISCAST_SRC to an aiscast checkout}"
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(mktemp -d)
+PORT=18080
+SERVER_PID=
+cleanup() {
+  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null
+  docker rm --force openwaters-e2e-catcher >/dev/null 2>&1
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+
+# A throwaway issuer, so the server mints and verifies tokens the way production does.
+openssl genpkey -algorithm ed25519 -out "$WORK/issuer.pem"
+seed=$(openssl pkey -in "$WORK/issuer.pem" -outform DER | tail -c 32 | b64url)
+issuer_pub=$(openssl pkey -in "$WORK/issuer.pem" -pubout -outform DER | tail -c 32 | b64url)
+
+(cd "$AISCAST_SRC/server" && go build -o "$WORK/aiscast" .)
+mkdir "$WORK/server"
+(cd "$WORK/server" && ADDR=":$PORT" UDP_ADDR=127.0.0.1:11110 STORE=off ACCESS_DIR=off KYSTVERKET=0 DIGITRAFFIC=0 \
+  PERSONAL_ISSUER_KEY="p:$seed" ISSUER_PUBKEYS="p:$issuer_pub" exec "$WORK/aiscast" >"$WORK/server.log" 2>&1) &
+SERVER_PID=$!
+for _ in $(seq 50); do curl -fs "localhost:$PORT/v1/stats" >/dev/null && break; sleep 0.2; done
+curl -fs "localhost:$PORT/v1/stats" >/dev/null || { cat "$WORK/server.log"; fail "aiscast did not start"; }
+
+docker build --quiet --tag openwaters-agent-test "$REPO/test" >/dev/null
+mkdir -p "$WORK/state" "$WORK/card" "$WORK/stub"
+cat >"$WORK/agent.conf" <<CONF
+AISCAST_URL=http://host.docker.internal:$PORT
+AIS_CATCHER_IMAGE=example.invalid/ais-catcher@sha256:0
+STATE_DIR=/state
+CARD_DIR=/card
+CONF
+agent() {
+  docker run --rm --add-host host.docker.internal:host-gateway \
+    -v "$REPO/rootfs/usr/local/sbin/openwaters-agent:/usr/local/sbin/openwaters-agent:ro" \
+    -v "$REPO/test/stubs:/stubs:ro" -v "$WORK/stub:/stub" -v "$WORK/state:/state" -v "$WORK/card:/card" \
+    -v "$WORK/agent.conf:/etc/openwaters/agent.conf:ro" \
+    -e STUB_DIR=/stub -e PATH=/stubs:/usr/local/sbin:/usr/bin:/bin \
+    openwaters-agent-test openwaters-agent
+}
+runs() { grep -c '^run ' "$WORK/stub/docker.calls" 2>/dev/null || true; }
+
+echo no >"$WORK/stub/clock"
+agent 2>"$WORK/agent.log" && fail "agent succeeded with an unsynced clock"
+[ -s "$WORK/state/station.key" ] || fail "no station key generated"
+[ ! -e "$WORK/state/station.token" ] || fail "token minted before the clock synced"
+pass "generates a key and waits for the clock"
+key_before=$(cat "$WORK/state/station.key")
+
+echo yes >"$WORK/stub/clock"
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "agent failed"; }
+[ "$(cat "$WORK/state/station.key")" = "$key_before" ] || fail "station key changed"
+token=$(cat "$WORK/state/station.token")
+pub=$(openssl pkey -in "$WORK/state/station.key" -pubout -outform DER | tail -c 32 | b64url)
+sub=$(cut -d. -f2 <<<"$token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
+[ "$sub" = "ed25519:$pub" ] || fail "token sub is $sub, want ed25519:$pub"
+[ "$(runs)" = 1 ] || fail "AIS-catcher started $(runs) times, want 1"
+[ "$(stat -f %Lp "$WORK/state/station.key" 2>/dev/null || stat -c %a "$WORK/state/station.key")" = 600 ] || fail "station key is not mode 600"
+pass "mints a signed token for its key and starts AIS-catcher"
+
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "second run failed"; }
+[ "$(cat "$WORK/state/station.token")" = "$token" ] || fail "token changed on a second run"
+[ "$(runs)" = 1 ] || fail "second run restarted AIS-catcher"
+pass "a second run changes nothing"
+
+openssl genpkey -algorithm ed25519 -out "$WORK/card/station.key"
+card_pub=$(openssl pkey -in "$WORK/card/station.key" -pubout -outform DER | tail -c 32 | b64url)
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a card key failed"; }
+[ ! -e "$WORK/card/station.key" ] || fail "card key left on the card"
+token=$(cat "$WORK/state/station.token")
+sub=$(cut -d. -f2 <<<"$token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
+[ "$sub" = "ed25519:$card_pub" ] || fail "token sub is $sub, want the card key ed25519:$card_pub"
+[ "$(runs)" = 2 ] || fail "AIS-catcher not restarted for the new token"
+pass "a key on the card becomes the station and is removed from the card"
+
+echo garbage >"$WORK/card/station.key"
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a bad card key failed"; }
+[ "$(cat "$WORK/state/station.token")" = "$token" ] || fail "a bad card key changed the station"
+pass "a bad key on the card is ignored"
+
+# The real AIS-catcher image with the agent's config, plus a UDP input in place of a radio.
+image=$(. "$REPO/rootfs/etc/openwaters/agent.conf" && echo "$AIS_CATCHER_IMAGE")
+jq '.receiver = [{input: "udp", udpserver: {server: "0.0.0.0", port: "9999"}}]' "$WORK/state/ais-catcher/config.json" >"$WORK/catcher.json"
+docker run --detach --name openwaters-e2e-catcher --add-host host.docker.internal:host-gateway \
+  -p 127.0.0.1:19999:9999/udp -v "$WORK/catcher.json:/config.json:ro" "$image" -C /config.json >/dev/null
+station=
+for _ in $(seq 30); do
+  printf '!AIVDM,1,1,,A,13aEOK?P00PD2wVMdLDRhgvL289?,0*26\r\n' | nc -u -w1 127.0.0.1 19999
+  station=$(curl -fs "localhost:$PORT/v1/stations" | jq -r --arg id "$card_pub" '[.. | strings | select(contains($id))] | first // empty')
+  [ -n "$station" ] && break
+  sleep 1
+done
+[ -n "$station" ] || { docker logs openwaters-e2e-catcher 2>&1 | tail -20; tail -20 "$WORK/server.log"; fail "station never appeared in /v1/stations"; }
+pass "AIS-catcher feeds aiscast as $station"

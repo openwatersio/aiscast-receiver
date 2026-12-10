@@ -1,0 +1,10 @@
+[Unit]
+Description=Run the Open Waters receiver agent
+
+[Timer]
+OnBootSec=20s
+# Short enough that a device waiting for its clock or its network starts feeding soon after it gets them.
+OnUnitInactiveSec=2min
+
+[Install]
+WantedBy=timers.target

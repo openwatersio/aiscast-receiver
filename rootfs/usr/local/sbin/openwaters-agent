@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Keeps a receiver feeding Open Waters. Every run is idempotent: it makes sure the station key, the station
+# token and the AIS-catcher container exist and match, and changes nothing that is already right.
+set -euo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+
+: "${AISCAST_URL:=https://ais.openwaters.io}"
+: "${AIS_CATCHER_IMAGE:?set AIS_CATCHER_IMAGE in $CONF}"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${CARD_DIR:=/boot/firmware/openwaters}"
+: "${DOCKER:=docker}"
+
+KEY=$STATE_DIR/station.key
+TOKEN=$STATE_DIR/station.token
+CATCHER_DIR=$STATE_DIR/ais-catcher
+CONTAINER=ais-catcher
+
+log() { echo "openwaters-agent: $*" >&2; }
+
+b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+
+# A private key on the card is someone choosing this station's identity, so it replaces any key the device
+# made for itself. The token belongs to the old key and goes with it.
+import_card_key() {
+  local card=$CARD_DIR/station.key
+  [ -f "$card" ] || return 0
+  if ! openssl pkey -in "$card" -noout 2>/dev/null; then
+    log "ignoring $card: not a PEM private key"
+    mv "$card" "$card.invalid"
+    return 0
+  fi
+  install -m 600 "$card" "$KEY.new"
+  mv "$KEY.new" "$KEY"
+  rm -f "$TOKEN" "$card"
+  log "installed the station key from the card"
+}
+
+ensure_key() {
+  [ -s "$KEY" ] && return 0
+  (umask 077 && openssl genpkey -algorithm ed25519 -out "$KEY.new")
+  mv "$KEY.new" "$KEY"
+  log "generated a station key"
+}
+
+# aiscast takes the raw 32-byte Ed25519 public key, which is the tail of the DER encoding.
+public_key() {
+  openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | b64url
+}
+
+# A Pi has no battery-backed clock, and aiscast refuses a request whose timestamp is more than five minutes
+# off, so a request signed before the first time sync would be thrown away.
+clock_synced() {
+  [ "$(timedatectl show -p NTPSynchronized --value)" = yes ]
+}
+
+ensure_token() {
+  [ -s "$TOKEN" ] && return 0
+  if ! clock_synced; then
+    log "waiting for the clock to sync before asking for a station token"
+    return 1
+  fi
+
+  local pub ts sig msg response token
+  pub=$(public_key)
+  ts=$(date +%s)
+  msg=$(mktemp)
+  # The six signed lines: tag, key, time, bind_ip, name, vessel_name. The last two are empty.
+  printf 'aiscast-key\n%s\n%s\n0\n\n' "$pub" "$ts" >"$msg"
+  sig=$(openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$msg" | b64url)
+  rm -f "$msg"
+
+  if ! response=$(curl --silent --show-error --fail-with-body --max-time 30 \
+    --header 'Content-Type: application/json' \
+    --data "$(jq -cn --arg pubkey "$pub" --argjson ts "$ts" --arg sig "$sig" '{pubkey: $pubkey, ts: $ts, sig: $sig}')" \
+    "$AISCAST_URL/v1/keys"); then
+    log "station token request failed: $response"
+    return 1
+  fi
+  token=$(jq -r '.token // empty' <<<"$response")
+  if [[ $token != ak1.* ]]; then
+    log "station token request returned no token"
+    return 1
+  fi
+  (umask 077 && printf '%s\n' "$token" >"$TOKEN.new")
+  mv "$TOKEN.new" "$TOKEN"
+  log "minted a station token for ed25519:$pub"
+}
+
+# With no receiver named, AIS-catcher opens the first SDR it finds with its own defaults for that type.
+write_catcher_config() {
+  local host=${AISCAST_URL#*://} scheme=wssmqtt port=443
+  # A plain-HTTP aiscast is a development server, which AIS-catcher reaches as MQTT over an unencrypted WebSocket.
+  if [[ $AISCAST_URL == http://* ]]; then
+    scheme=wsmqtt port=80
+  fi
+  if [[ $host == *:* ]]; then
+    port=${host##*:} host=${host%:*}
+  fi
+  mkdir -p "$CATCHER_DIR"
+  (umask 077 && jq -n --arg url "$scheme://x:$(cat "$TOKEN")@$host:$port/v1/stream" '{
+    config: "aiscatcher",
+    version: 1,
+    mqtt: [{url: $url, msgformat: "NMEA"}],
+    screen: "0"
+  }' >"$CATCHER_DIR/config.json.new")
+  mv "$CATCHER_DIR/config.json.new" "$CATCHER_DIR/config.json"
+}
+
+# The container carries a hash of its image and config as a label, so a run that finds the same hash leaves a
+# working receiver alone and a run that finds another replaces it.
+ensure_container() {
+  write_catcher_config
+  local want have
+  want=$( (echo "$AIS_CATCHER_IMAGE" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1)
+  have=$("$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}}' "$CONTAINER" 2>/dev/null || true)
+  [ "$want" = "$have" ] && return 0
+
+  if ! "$DOCKER" image inspect "$AIS_CATCHER_IMAGE" >/dev/null 2>&1; then
+    "$DOCKER" pull --quiet "$AIS_CATCHER_IMAGE" >/dev/null
+  fi
+  "$DOCKER" rm --force "$CONTAINER" >/dev/null 2>&1 || true
+  # USB character devices are major 189. The cgroup rule with the /dev/bus/usb mount lets the container open a
+  # receiver that is plugged in after it starts, which --device cannot. Docker restarts AIS-catcher when it
+  # exits for want of a receiver, so one plugged in later is picked up.
+  "$DOCKER" run --detach --name "$CONTAINER" \
+    --restart unless-stopped \
+    --label "io.openwaters.spec=$want" \
+    --log-opt max-size=5m --log-opt max-file=2 \
+    --device-cgroup-rule 'c 189:* rwm' \
+    --volume /dev/bus/usb:/dev/bus/usb \
+    --volume "$CATCHER_DIR/config.json:/config.json:ro" \
+    "$AIS_CATCHER_IMAGE" -C /config.json >/dev/null
+  log "started AIS-catcher from $AIS_CATCHER_IMAGE"
+}
+
+main() {
+  if [ "$(id -u)" != 0 ]; then
+    log "must run as root"
+    exit 1
+  fi
+  mkdir -p "$STATE_DIR"
+  chmod 700 "$STATE_DIR"
+  import_card_key
+  ensure_key
+  ensure_token
+  ensure_container
+}
+
+main "$@"

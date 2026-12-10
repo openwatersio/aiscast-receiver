@@ -1,0 +1,8 @@
+[Unit]
+Description=Open Waters receiver agent
+Wants=network-online.target docker.service
+After=network-online.target docker.service time-sync.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openwaters-agent

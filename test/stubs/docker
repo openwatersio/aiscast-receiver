@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stands in for docker: records each call and remembers the label of the container it was last asked to run.
+echo "$*" >>"$STUB_DIR/docker.calls"
+case $1 in
+inspect)
+  [ -f "$STUB_DIR/label" ] && cat "$STUB_DIR/label"
+  ;;
+image) exit 1 ;;
+run)
+  for arg in "$@"; do
+    case $arg in io.openwaters.spec=*) echo "${arg#*=}" >"$STUB_DIR/label" ;; esac
+  done
+  ;;
+esac
