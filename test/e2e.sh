@@ -88,7 +88,12 @@ pass "a key on the card becomes the station and is removed from the card"
 echo garbage >"$WORK/card/station.key"
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a bad card key failed"; }
 [ "$(cat "$WORK/state/station.token")" = "$token" ] || fail "a bad card key changed the station"
-pass "a bad key on the card is ignored"
+rm "$WORK/card/station.key.invalid"
+openssl genpkey -algorithm rsa -out "$WORK/card/station.key" 2>/dev/null
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with an RSA card key failed"; }
+[ "$(cat "$WORK/state/station.token")" = "$token" ] || fail "an RSA card key changed the station"
+[ -e "$WORK/card/station.key.invalid" ] || fail "an RSA card key was not set aside"
+pass "a card key that is not Ed25519 is ignored"
 
 # The real AIS-catcher image with the agent's config, plus a UDP input in place of a radio.
 image=$(. "$REPO/rootfs/etc/openwaters/agent.conf" && echo "$AIS_CATCHER_IMAGE")

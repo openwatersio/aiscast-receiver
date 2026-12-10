@@ -27,8 +27,9 @@ b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
 import_card_key() {
   local card=$CARD_DIR/station.key
   [ -f "$card" ] || return 0
-  if ! openssl pkey -in "$card" -noout 2>/dev/null; then
-    log "ignoring $card: not a PEM private key"
+  # aiscast accepts only Ed25519 keys, so any other key would leave the device unable to get a token.
+  if ! openssl pkey -in "$card" -noout -text 2>/dev/null | head -n 1 | grep -q '^ED25519 Private-Key'; then
+    log "ignoring $card: not a PEM Ed25519 private key"
     mv "$card" "$card.invalid"
     return 0
   fi
