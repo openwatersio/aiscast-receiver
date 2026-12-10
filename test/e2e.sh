@@ -105,6 +105,12 @@ sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/
 [ "$sub" = "ed25519:$pub" ] || fail "a token for another key was kept"
 pass "a token that does not belong to the key is replaced"
 
+in_state rm /state/station.token
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after losing the token failed"; }
+sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
+[ "$sub" = "ed25519:$pub" ] || fail "no new token for a key that already signed a request"
+pass "a key that has a token can mint another"
+
 runs_before_card=$(runs)
 openssl genpkey -algorithm ed25519 -out "$WORK/card/station.key"
 card_pub=$(openssl pkey -in "$WORK/card/station.key" -pubout -outform DER | tail -c 32 | b64url)

@@ -1,7 +1,7 @@
 # METABEGIN
 # X-Env-Layer-Name: openwaters-receiver
 # X-Env-Layer-Desc: Open Waters AIS receiver: Docker, Tailscale, avahi,
-#  unattended upgrades, first boot root filesystem expansion, the repo's
+#  unattended upgrades, root filesystem expansion, the repo's
 #  rootfs overlay, and held kernel and boot firmware packages.
 # X-Env-Layer-Category: app
 # X-Env-Layer-Version: 1.0.0

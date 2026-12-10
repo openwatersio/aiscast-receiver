@@ -18,6 +18,8 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
 
 The agent runs again every two minutes. It replaces the AIS-catcher container when the image or its config changes, or when the container is neither running nor restarting, and it mints a new token when the stored one names another key.
 
+A token that aiscast stops accepting, after its issuer key changes or the station is revoked, is not replaced: the agent checks that the token names its key, not that the server still takes it. Deleting `/var/lib/openwaters/station.token` makes the next run mint a new one.
+
 ## Testing
 
 ```sh

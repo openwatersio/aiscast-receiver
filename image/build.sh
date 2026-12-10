@@ -31,7 +31,8 @@ REPO_DIR=$(dirname "$IMAGE_DIR")
 
 # The image layer treats the overlay as optional, but an image without the
 # agent boots and never feeds, so this build refuses to make one.
-for f in usr/local/sbin/openwaters-agent etc/systemd/system/openwaters-agent.timer; do
+for f in usr/local/sbin/openwaters-agent etc/openwaters/agent.conf \
+  etc/systemd/system/openwaters-agent.service etc/systemd/system/openwaters-agent.timer; do
   if [ ! -f "$REPO_DIR/rootfs/$f" ]; then
     echo "build.sh: rootfs/$f is missing" >&2
     exit 1
@@ -46,13 +47,10 @@ if [ -n "$dev_key" ]; then
   if [ -f "$dev_key" ]; then
     dev_key=$(cat "$dev_key")
   fi
-  case $dev_key in
-  ssh-* | ecdsa-* | sk-*) ;;
-  *)
+  if ! [[ $dev_key =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]{40,}=*(\ .*)?$ ]]; then
     echo "build.sh: OPENWATERS_DEV_SSH_PUBKEY is neither a public key nor a file holding one" >&2
     exit 1
-    ;;
-  esac
+  fi
 fi
 
 if [ "$(uname -s)" = Darwin ]; then
@@ -88,6 +86,8 @@ fi
 # Builds share the work tree, and the image is picked out of it after
 # rpi-image-gen finishes. One build at a time keeps a development build's
 # image, with its SSH key, from being published under a release name.
+# Commands that can leave a process behind, as rootless podman does, run
+# with the lock's descriptor closed so the lock ends with this script.
 exec 9>"$STATE_DIR/.lock"
 if ! flock --nonblock 9; then
   echo "build.sh: waiting for another build to finish" >&2
@@ -95,6 +95,7 @@ if ! flock --nonblock 9; then
 fi
 
 if ! command -v git >/dev/null; then
+  sudo apt-get update -q
   sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
 fi
 
@@ -110,7 +111,7 @@ git -C "$RIG_DIR" -c advice.detachedHead=false checkout --quiet "$RPI_IMAGE_GEN_
 # whenever the pin moves.
 deps_stamp=$STATE_DIR/.deps-$RPI_IMAGE_GEN_COMMIT
 if [ ! -e "$deps_stamp" ]; then
-  (cd "$RIG_DIR" && sudo DEBIAN_FRONTEND=noninteractive ./install_deps.sh)
+  (cd "$RIG_DIR" && sudo DEBIAN_FRONTEND=noninteractive ./install_deps.sh) 9>&-
   touch "$deps_stamp"
 fi
 
@@ -119,7 +120,7 @@ fi
 # OrbStack creates its default user without one.
 if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /etc/subgid 2>/dev/null; then
   sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
-  podman system migrate
+  podman system migrate 9>&-
 fi
 
 overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs")
@@ -133,24 +134,8 @@ if [ -n "$dev_key" ]; then
   suffix=-dev
 fi
 
-# The work tree persists between builds because it holds the host tools
-# rpi-image-gen compiles on first use; bdebstrap rebuilds the root
-# filesystem from scratch on every run.
-mkdir -p "$WORK_DIR"
-
-(cd "$RIG_DIR" && ./rpi-image-gen build \
-  -S "$IMAGE_DIR" \
-  -c openwaters.yaml \
-  -B "$WORK_DIR" \
-  -- "${overrides[@]}")
-
-# shellcheck disable=SC2012
-img=$(ls -t "$WORK_DIR"/image-openwaters-receiver-*/openwaters-receiver.img 2>/dev/null | head -n 1 || true)
-if [ -z "$img" ]; then
-  echo "build.sh: no image found under $WORK_DIR" >&2
-  exit 1
-fi
-
+# Read before the build copies rootfs/, so the name describes the tree that
+# went into the image.
 version=$(date -u +%Y%m%d)
 if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
   version=$version-$rev
@@ -160,6 +145,25 @@ if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
     version=$version-dirty
   fi
 fi
+
+# The work tree persists between builds because it holds the host tools
+# rpi-image-gen compiles on first use; bdebstrap rebuilds the root
+# filesystem from scratch on every run.
+mkdir -p "$WORK_DIR"
+
+(cd "$RIG_DIR" && ./rpi-image-gen build \
+  -S "$IMAGE_DIR" \
+  -c openwaters.yaml \
+  -B "$WORK_DIR" \
+  -- "${overrides[@]}") 9>&-
+
+# shellcheck disable=SC2012
+img=$(ls -t "$WORK_DIR"/image-openwaters-receiver-*/openwaters-receiver.img 2>/dev/null | head -n 1 || true)
+if [ -z "$img" ]; then
+  echo "build.sh: no image found under $WORK_DIR" >&2
+  exit 1
+fi
+
 name=openwaters-receiver-$version$suffix.img.xz
 
 mkdir -p "$OUT_DIR"
