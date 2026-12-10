@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Settings - Open Waters receiver</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="brand">Open Waters receiver</p>
+    <h1>Settings</h1>
+    <p><a href="/">Back to the receiver's status</a></p>
+  </header>
+
+  <div id="last-change" class="notice" role="status" aria-live="polite" hidden></div>
+
+  <form id="settings" novalidate>
+    <section aria-labelledby="station-title">
+      <h2 id="station-title">Station</h2>
+      <div class="field">
+        <label for="name">Station name</label>
+        <input id="name" type="text" maxlength="64" autocomplete="off" aria-describedby="name-error">
+        <p id="name-error" class="error"></p>
+      </div>
+      <div class="field">
+        <label for="wifi-country">Wi-Fi country</label>
+        <select id="wifi-country" aria-describedby="wifi-country-help">
+          <option value="">Not set</option>
+        </select>
+        <p id="wifi-country-help" class="muted small">This lets the receiver use the Wi-Fi channels your country allows.</p>
+      </div>
+    </section>
+
+    <section aria-labelledby="receiver-title">
+      <h2 id="receiver-title">Radio receiver</h2>
+      <p class="muted small">These apply to RTL-SDR receivers. The defaults suit most receivers.</p>
+      <div class="field">
+        <label for="gain-mode">Gain</label>
+        <select id="gain-mode">
+          <option value="default">Default</option>
+          <option value="auto">Automatic</option>
+          <option value="set">Set a value</option>
+        </select>
+      </div>
+      <div class="field" id="gain-value-field" hidden>
+        <label for="gain-value">Gain in dB (0 to 50)</label>
+        <input id="gain-value" type="number" min="0" max="50" step="0.1" inputmode="decimal">
+      </div>
+      <div class="field">
+        <label for="ppm">Frequency correction in ppm (-200 to 200)</label>
+        <input id="ppm" type="number" min="-200" max="200" step="1" aria-describedby="ppm-help">
+        <p id="ppm-help" class="muted small">Leave empty for none.</p>
+      </div>
+      <label class="check"><input id="bias-tee" type="checkbox"> Bias tee power</label>
+      <details id="advanced">
+        <summary>Advanced</summary>
+        <div class="field">
+          <label for="config">AIS-catcher receiver configuration (JSON)</label>
+          <textarea id="config" rows="6" spellcheck="false" autocapitalize="none" autocorrect="off" aria-describedby="config-help"></textarea>
+          <p id="config-help" class="muted small">When set, this replaces the receiver settings above and automatic receiver detection. Leave empty to use them. Anyone on this network can read it, so put no password in it.</p>
+        </div>
+      </details>
+    </section>
+
+    <section aria-labelledby="outputs-title">
+      <h2 id="outputs-title">Other places to send data</h2>
+      <p class="muted small">The receiver always sends to Open Waters. These are extra.</p>
+      <ul id="outputs" class="outputs"></ul>
+      <div class="row">
+        <button type="button" id="add-output">Add a place</button>
+      </div>
+    </section>
+
+    <section aria-label="Save">
+      <p id="form-error" class="error" role="alert" aria-live="assertive"></p>
+      <div class="row">
+        <button type="submit" class="primary" id="save">Save</button>
+      </div>
+      <p id="save-result" role="status" aria-live="polite"></p>
+    </section>
+  </form>
+</main>
+<script src="/static/settings.js"></script>
+</body>
+</html>

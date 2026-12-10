@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Returns a receiver to Wi-Fi setup: it forgets the saved Wi-Fi networks and asks for the setup access
-# point. The station key stays unless --identity is given, so the station keeps its place on Open Waters
-# when a box moves to a new network. Wired connections and Tailscale stay as they are: Tailscale is how
+# point. The station key and the settings stay unless --identity is given, so the station keeps its place on
+# Open Waters when a box moves to a new network. Wired connections and Tailscale stay as they are: Tailscale is how
 # Open Waters reaches a receiver to help with it.
 #
 #   openwaters-start-over              forget Wi-Fi
@@ -78,7 +78,14 @@ log "forgot the saved Wi-Fi networks"
 if [ -n "$identity" ]; then
   # AIS-catcher's config holds the old station's token, so it goes with the key.
   "$DOCKER" rm --force ais-catcher >/dev/null 2>&1 || true
-  rm -rf "$STATE_DIR/station.key" "$STATE_DIR/station.token" "$STATE_DIR/ais-catcher"
+  rm -rf "$STATE_DIR/station.key" "$STATE_DIR/station.token" "$STATE_DIR/ais-catcher" \
+    "$STATE_DIR/station.name" "$STATE_DIR/station.name-error"
+  # The name belongs to the old station, which keeps it on Open Waters. The rest of the settings describe
+  # the box and stay.
+  if [ -s "$STATE_DIR/settings.json" ] && jq -c '.name = ""' "$STATE_DIR/settings.json" >"$STATE_DIR/settings.blank" 2>/dev/null; then
+    openwaters-settings --install "$STATE_DIR/settings.blank" || true
+  fi
+  rm -f "$STATE_DIR/settings.blank"
   log "removed the station key, the next agent run makes a new station"
 fi
 

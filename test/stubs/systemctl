@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
 # Stands in for systemctl: records each call. "show" reports an agent whose last run succeeded, unless the
-# test writes other properties to $STUB_DIR/systemctl.show.
+# test writes other properties to $STUB_DIR/systemctl.show. Every unit is enabled, and one is failed when the
+# test names it in $STUB_DIR/failed-units. Starting the agent writes the result the test put in
+# $STUB_DIR/agent-result to the file the agent leaves, as a run of the agent would.
 echo "$*" >>"$STUB_DIR/systemctl.calls"
-if [ "$1" = show ]; then
-  cat "$STUB_DIR/systemctl.show" 2>/dev/null || printf 'ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=123\n'
-fi
+case $1 in
+show)
+  if [[ " $* " == *" --value "* ]]; then
+    cat "$STUB_DIR/agent-active" 2>/dev/null || echo inactive
+  else
+    cat "$STUB_DIR/systemctl.show" 2>/dev/null || printf 'ActiveState=inactive\nResult=success\nExecMainExitTimestampMonotonic=123\n'
+  fi
+  ;;
+is-failed) grep -qxF "${!#}" "$STUB_DIR/failed-units" 2>/dev/null; exit ;;
+start)
+  if [ "${!#}" = openwaters-agent.service ] && [ -f "$STUB_DIR/agent-result" ]; then
+    mkdir -p /run/openwaters && cp "$STUB_DIR/agent-result" /run/openwaters/agent-state
+  fi
+  ;;
+esac
 exit 0

@@ -53,8 +53,25 @@ want=$(sh 'openssl pkey -in /state/station.key -pubout -outform DER | tail -c 32
 [ "$(jq -c '[.internet, .open_waters]' <<<"$status")" = '[false,false]' ] || fail "an unreachable server was reported reachable"
 [ "$(jq -c .receiver <<<"$status")" = '{"detected":true,"devices":["0bda:2838 Realtek Semiconductor Corp. RTL2838 DVB-T"]}' ] || fail "receiver is $(jq -c .receiver <<<"$status")"
 [ "$(jq -c '[.ais_catcher.state, .ais_catcher.messages, .tailscale, .agent.ok]' <<<"$status")" = '["running",null,"NeedsLogin",true]' ] || fail "status is $status"
+[ "$(jq -c '[has("config_api"), has("release"), .tailscale_code]' <<<"$status")" = '[false,false,null]' ] || fail "status has settings-service fields or a Tailscale code with no login link: $status"
 dev test -s /run/openwaters/ui/index.html || fail "the page was not put in the run directory"
-pass "the status file reports the station, network, receiver and services"
+dev test -s /run/openwaters/ui/settings.html || fail "the settings page was not put in the run directory"
+published=$(dev cat /run/openwaters/ui/static/settings.json)
+[ "$(jq -c '[(.updated | type), .name_error, .last_change, .settings.name, .settings.outputs]' <<<"$published")" = '["string",null,null,"",[]]' ] || fail "status did not publish empty settings: $published"
+pass "the status file reports the station, network, receiver and services, and publishes the settings"
+
+# The login link's code is shown, and only its code. Once the device has joined there is nothing to show.
+sh 'echo https://login.tailscale.com/a/abc123def456 >/stub/tailscale-url' && dev openwaters-status
+status=$(dev cat /run/openwaters/ui/static/status.json)
+[ "$(jq -c '[.tailscale, .tailscale_code]' <<<"$status")" = '["NeedsLogin","abc123def456"]' ] || fail "status with a login link is $status"
+grep -q 'login.tailscale.com' <<<"$status" && fail "status carries the whole login link: $status"
+sh 'echo https://example.invalid/a/abc123 >/stub/tailscale-url' && dev openwaters-status
+[ "$(dev jq -c .tailscale_code /run/openwaters/ui/static/status.json)" = null ] || fail "a link that is not Tailscale's gave a code"
+sh 'echo https://login.tailscale.com/a/abc123def456 >/stub/tailscale-url; echo Running >/stub/tailscale-state' && dev openwaters-status
+status=$(dev cat /run/openwaters/ui/static/status.json)
+[ "$(jq -c '[.tailscale, .tailscale_code]' <<<"$status")" = '["Running",null]' ] || fail "status of a joined device is $status"
+sh 'rm /stub/tailscale-url /stub/tailscale-state'
+pass "the status file shows the code of Tailscale's login link until the device has joined"
 
 sh 'echo restarting >/stub/state' && dev openwaters-status
 [ "$(dev jq -c '[.receiver.detected, .ais_catcher.state]' /run/openwaters/ui/static/status.json)" = '[false,"restarting"]' ] || fail "a restarting AIS-catcher was not reported as no receiver"
@@ -85,6 +102,8 @@ name=$(dev hostname)
 [ "$(get -H "'Host: $name.local'" http://127.0.0.1:8080/)" = 200 ] || fail "the device's own name was refused"
 [ "$(get -H "'Host: $name-2.local:80'" http://127.0.0.1:8080/)" = 200 ] || fail "the name avahi gives a second device was refused"
 [ "$(get -H "'Host: $name.tail1234.ts.net'" http://127.0.0.1:8080/)" = 200 ] || fail "the device's Tailscale name was refused"
+[ "$(get -H "'Host: $name-4cae.tail1234.ts.net'" http://127.0.0.1:8080/)" = 200 ] || fail "the device's Tailscale name with its short ID was refused"
+[ "$(get -H "'Host: $name-4cae.local'" http://127.0.0.1:8080/)" = 421 ] || fail "a name with a short ID was answered outside Tailscale"
 [ "$(get -H "'Host: $name-2.evil.example'" http://127.0.0.1:8080/)" = 421 ] || fail "a lookalike host was answered"
 [ "$(sh "curl -s -I http://127.0.0.1:8080/static/app.js | grep -ci '^content-length'")" = 1 ] || fail "HEAD is not answered"
 post='-X POST http://127.0.0.1:8080/start-over'
@@ -102,8 +121,38 @@ dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a r
 [ "$(dev cat /run/openwaters-web/start-over)" = identity ] || fail "the request file is $(dev cat /run/openwaters-web/start-over)"
 pass "the status page serves only its files and takes a start over request only from itself"
 
+# Settings page server
+[ "$(get http://127.0.0.1:8080/settings)" = 200 ] || fail "the settings page is not served"
+sconf='-X POST http://127.0.0.1:8080/settings'
+valid='{"name":"  Test Boat ","wifi_country":"US","receiver":{"gain":30,"bias_tee":true},"outputs":[{"type":"udp","host":"10.0.0.5","port":10110}]}'
+[ "$(get "$sconf $json -d '$valid'")" = 403 ] || fail "settings accepted without the request header"
+[ "$(get "$sconf $own -H 'Content-Type: text/plain' -d '$valid'")" = 403 ] || fail "settings accepted as plain text"
+[ "$(get "$sconf $own $json -H 'Origin: http://evil.example' -d '$valid'")" = 403 ] || fail "settings accepted from another origin"
+[ "$(get "$sconf $own $json -H 'Host: evil.example' -d '$valid'")" = 421 ] || fail "settings accepted for another host"
+dev test ! -e /run/openwaters-web/settings || fail "a refused settings request left a request file"
+[ "$(get "$sconf $own $json -d '$valid'")" = 202 ] || fail "valid settings were refused"
+[ "$(dev jq -c . /run/openwaters-web/settings)" = '{"name":"Test Boat","wifi_country":"US","receiver":{"gain":30,"ppm":null,"bias_tee":true,"config":null},"outputs":[{"type":"udp","host":"10.0.0.5","port":10110}]}' ] || fail "the settings request file is $(dev cat /run/openwaters-web/settings)"
+dev rm /run/openwaters-web/settings
+for body in 'nonsense' '[]' '{"nope":1}' '{"receiver":{"gain":99}}' '{"receiver":{"ppm":1.5}}' '{"wifi_country":"us"}' \
+  '{"outputs":[{"type":"udp","host":"bad host","port":1}]}' '{"outputs":[{"type":"tcp","host":"a.example","port":0}]}' \
+  '{"outputs":[{"type":"udp","host":"fe80::1%wlan0","port":10110}]}' '{"receiver":{"config":{"x":NaN}}}' \
+  '{"receiver":{"config":{"x":1e999}}}' '{"name":"\ud800"}'; do
+  reply=$(sh "curl -s -w ' %{http_code}' $sconf $own $json -d '$body'")
+  [ "${reply##* }" = 400 ] || fail "settings $body answered ${reply##* }"
+  [ "$(jq -r '.error | type' <<<"${reply% *}")" = string ] || fail "settings $body gave no error message: $reply"
+done
+# Characters outside ASCII are kept as sent, so what is written is no longer than what was accepted.
+[ "$(get "$sconf $own $json -d '{\"name\":\"Sjøfugl é\"}'")" = 202 ] || fail "a name outside ASCII was refused"
+[ "$(dev jq -r .name /run/openwaters-web/settings)" = "Sjøfugl é" ] || fail "a name outside ASCII was written as $(dev cat /run/openwaters-web/settings)"
+dev grep -q 'u00' /run/openwaters-web/settings && fail "the settings request spells out characters outside ASCII"
+dev rm /run/openwaters-web/settings
+dev test ! -e /run/openwaters-web/settings || fail "a refused settings request left a request file"
+pass "the settings page is served and takes settings only from itself, checked before they are kept"
+
 # Start over
 sh 'echo settings >/run/openwaters-web/start-over'
+sh 'printf "%s\n" "{\"name\":\"Test Boat\",\"wifi_country\":\"US\",\"receiver\":{\"gain\":30,\"ppm\":null,\"bias_tee\":false,\"config\":null},\"outputs\":[{\"type\":\"udp\",\"host\":\"10.0.0.5\",\"port\":10110}]}" >/state/settings.json; echo good >/state/spec.good; echo tried >/state/spec.trial; echo failed >/state/spec.failed; echo "Test Boat" >/state/station.name'
+settings_before=$(dev cat /state/settings.json)
 key_before=$(dev cat /state/station.key)
 dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 [ "$(dev cat /stub/nmcli.connections)" = "u2:802-3-ethernet" ] || fail "connections after start over: $(dev cat /stub/nmcli.connections)"
@@ -113,7 +162,9 @@ dev test -e /state/station.token || fail "start over removed the token"
 dev grep -q '^stop openwaters-agent.service' /stub/systemctl.calls || fail "start over did not stop a running agent"
 dev test ! -e /run/openwaters-web/start-over || fail "the request file was left behind"
 dev test -e /run/openwaters/setup-now || fail "start over did not ask for the setup access point"
-pass "start over forgets Wi-Fi and settings and keeps the station"
+[ "$(dev cat /state/settings.json)" = "$settings_before" ] || fail "start over changed the settings: $(dev cat /state/settings.json)"
+sh '[ -s /state/spec.good ] && [ -s /state/spec.trial ] && [ -s /state/spec.failed ] && [ -s /state/station.name ]' || fail "start over removed what the device learned about its receiver or its name"
+pass "start over forgets Wi-Fi and keeps the station and its settings"
 
 sh 'echo "u4:802-11-wireless" >>/stub/nmcli.connections; echo junk >/run/openwaters-web/start-over'
 dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
@@ -124,11 +175,13 @@ pass "an unknown or missing request never removes the station"
 sh 'echo identity >/run/openwaters-web/start-over; rm /stub/systemctl.calls; rm -f /run/openwaters/setup-now'
 docker exec -e KEY_WAIT=1 "$NAME" openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "start over with identity did not ask for the access point or left its marker"
-sh '[ ! -e /state/station.key ] && [ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ]' || fail "start over with identity left the station behind"
+sh '[ ! -e /state/station.key ] && [ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ] && [ ! -e /state/station.name ]' || fail "start over with identity left the station behind"
+[ "$(dev jq -c '[.name, .wifi_country, .receiver.gain, .outputs]' /state/settings.json)" = '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' ] || fail "start over with identity left settings $(dev cat /state/settings.json)"
+sh '[ -s /state/spec.good ]' || fail "start over with identity removed the spec that worked"
 dev grep -q '^rm --force ais-catcher' /stub/docker.calls || fail "the old station's AIS-catcher was left running"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not started again"
 dev openwaters-start-over --bogus 2>/dev/null && fail "an unknown option was accepted"
-pass "start over with identity removes the station key, token and feeder"
+pass "start over with identity removes the station key, token and feeder, and blanks the name"
 
 # Setup watcher
 watch() { docker exec -e NETWATCH_ONCE=1 -e POLL=15 -e SETUP_POLL=1 "$@" "$NAME" openwaters-netwatch 2>/dev/null; }

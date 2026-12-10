@@ -1,0 +1,11 @@
+[Unit]
+Description=Update the Open Waters receiver
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# A run can wait for the agent, download and install a release, watch it come up for an hour, and wait for
+# the agent again to put the last release back.
+TimeoutStartSec=4h
+ExecStart=/usr/local/sbin/openwaters-update

@@ -1,0 +1,13 @@
+[Unit]
+Description=Look for an Open Waters receiver update
+
+[Timer]
+# Soon after boot, so a release that was being tried when the power went is judged, and a card flashed
+# long ago catches up. Then once a day, counted from each device's own boot, with a delay that spreads
+# devices that were powered on together.
+OnBootSec=5min
+OnUnitActiveSec=24h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

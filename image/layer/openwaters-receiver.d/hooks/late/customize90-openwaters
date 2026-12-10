@@ -1,29 +1,25 @@
 #!/bin/bash
-# Runs as a late customize hook so the rootfs overlay lands after every
+# Runs as a late customize hook so the release's files land after every
 # package, layer overlay and built-in hook, and can override any of them.
 set -euo pipefail
 
 root=$1
 
-copy_rootfs() {
-  local src=${IGconf_openwaters_rootfs:-}
-
-  if [ -z "$src" ] || [ ! -d "$src" ]; then
-    echo "openwaters: no rootfs overlay at '${src}', skipping" >&2
-    return
+# The bundle's apply.sh is the same script a device runs to update itself, so an image and an updated device
+# get their files one way. The bundle stays on the device as the release it runs, which is what the updater
+# goes back to when a later release does not come up.
+install_bundle() {
+  local bundle=${IGconf_openwaters_bundle:-}
+  if [ -z "$bundle" ] || [ ! -f "$bundle/apply.sh" ]; then
+    echo "openwaters: no release bundle at '${bundle}'" >&2
+    exit 1
   fi
-  if [ -z "$(find "$src" -mindepth 1 -not -name .gitkeep -print -quit)" ]; then
-    echo "openwaters: rootfs overlay $src is empty, skipping" >&2
-    return
-  fi
-
-  # tar keeps modes and symlinks exactly. Ownership is forced to root because
-  # the checkout's owner means nothing on the device.
-  # --keep-directory-symlink stops a directory in the overlay from replacing
-  # Debian's merged-/usr symlinks (/lib, /bin, /sbin).
-  tar -C "$src" --exclude=.gitkeep --exclude=.DS_Store --owner=0 --group=0 --numeric-owner -cf - . \
-    | tar -C "$root" --keep-directory-symlink --no-overwrite-dir -xpf -
-  echo "openwaters: copied rootfs overlay from $src" >&2
+  bash "$bundle/apply.sh" --root "$root" --all
+  install -d -m 700 "$root/var/lib/openwaters" "$root/var/lib/openwaters/releases"
+  rm -rf "$root/var/lib/openwaters/releases/current"
+  cp -R "$bundle" "$root/var/lib/openwaters/releases/current"
+  chown -R 0:0 "$root/var/lib/openwaters"
+  echo "openwaters: installed release $(cat "$bundle/version")" >&2
 }
 
 # The boot partition is built from /boot/firmware, so files placed here are
@@ -34,69 +30,13 @@ copy_card() {
   install -d "$root/boot/firmware/openwaters"
   # build.sh has checked the directory holds only these files. "+" makes a
   # failed copy fail the build, which "\;" would not.
-  find "$src" -maxdepth 1 -type f ! -name '.*' \( -name '*.nmconnection' -o -name station.key \) \
+  find "$src" -maxdepth 1 -type f ! -name '.*' \( -name '*.nmconnection' -o -name station.key -o -name settings.json \) \
     -exec cp -t "$root/boot/firmware/openwaters/" {} +
   if [ -z "$(ls -A "$root/boot/firmware/openwaters")" ]; then
     echo "openwaters: no card files were copied from $src" >&2
     exit 1
   fi
   echo "openwaters: copied card files from $src" >&2
-}
-
-# wifi-connect is not packaged for Debian, so the release binary is pinned
-# by checksum.
-install_wifi_connect() {
-  local url=${IGconf_openwaters_wifi_connect_url:-} sum=${IGconf_openwaters_wifi_connect_sha256:-} tmp
-  if [ -z "$url" ] || [ -z "$sum" ]; then
-    echo "openwaters: no wifi-connect release configured" >&2
-    exit 1
-  fi
-  tmp=$(mktemp -d)
-  curl -fsSL --retry 3 -o "$tmp/wifi-connect.tar.gz" "$url"
-  echo "$sum  $tmp/wifi-connect.tar.gz" | sha256sum --check --quiet
-  tar -C "$tmp" -xzf "$tmp/wifi-connect.tar.gz" wifi-connect
-  install -m 755 -o 0 -g 0 "$tmp/wifi-connect" "$root/usr/local/sbin/wifi-connect"
-  # The release archive holds only the binary, and its Apache license asks for a copy of the license to
-  # go with it.
-  curl -fsSL --retry 3 -o "$tmp/LICENSE" "${IGconf_openwaters_wifi_connect_license_url:?}"
-  echo "${IGconf_openwaters_wifi_connect_license_sha256:?}  $tmp/LICENSE" | sha256sum --check --quiet
-  install -D -m 644 -o 0 -g 0 "$tmp/LICENSE" "$root/usr/share/doc/wifi-connect/LICENSE"
-  rm -rf "$tmp"
-  echo "openwaters: installed wifi-connect from $url" >&2
-}
-
-# The overlay brings sysusers.d entries after the packages that would have created their users, and the
-# first boot only creates users when /etc is marked as needing an update.
-create_users() {
-  chroot "$root" systemd-sysusers
-}
-
-write_version() {
-  install -d "$root/etc/openwaters"
-  echo "${IGconf_openwaters_version:-unknown}" >"$root/etc/openwaters/version"
-}
-
-enable_units() {
-  local unit dir found
-  for unit in ${IGconf_openwaters_units:-}; do
-    found=
-    for dir in etc/systemd/system usr/lib/systemd/system lib/systemd/system; do
-      if [ -e "$root/$dir/$unit" ]; then
-        found=$dir
-        break
-      fi
-    done
-    if [ -n "$found" ]; then
-      chroot "$root" systemctl enable "$unit"
-      echo "openwaters: enabled $unit" >&2
-    else
-      # A unit named here and missing is a broken build: without the
-      # agent or the setup watcher the device ships unable to feed or to
-      # be set up.
-      echo "openwaters: $unit not present" >&2
-      exit 1
-    fi
-  done
 }
 
 # Kernel, boot firmware and EEPROM updates can leave a remote device
@@ -117,10 +57,6 @@ hold_boot_packages() {
   chroot "$root" apt-mark hold $pkgs
 }
 
-copy_rootfs
+install_bundle
 copy_card
-create_users
-install_wifi_connect
-write_version
-enable_units
 hold_boot_packages

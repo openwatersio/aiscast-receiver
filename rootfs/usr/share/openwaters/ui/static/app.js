@@ -95,13 +95,6 @@
     return parts.join(", ");
   }
 
-  function remoteText(s) {
-    var t = get(s, ["tailscale"]);
-    if (typeof t !== "string" || !t) return "Unknown";
-    var words = { Running: "On", NeedsLogin: "Not set up", Stopped: "Off", Starting: "Starting", NoState: "Not set up" };
-    return words[t] || "Unknown (" + t + ")";
-  }
-
   function ago(iso) {
     var t = Date.parse(iso);
     if (isNaN(t)) return { text: UNKNOWN, old: false };
@@ -139,7 +132,6 @@
       ["Open Waters", yesNo(get(s, ["open_waters"]), "Reachable", "Not reachable")],
       ["Radio receiver", yesNo(detected, "Found", "Not found")],
       ["Messages heard", messagesText(s)],
-      ["Remote access", remoteText(s)],
       ["Software version", get(s, ["version"]) || UNKNOWN]
     ];
     if (!inSetup) rows.push(["Last updated", updatedText, updated.old || pollFailed]);
@@ -162,6 +154,9 @@
       $("devices-box").hidden = true;
     }
 
+    // The setup network's server has no settings page.
+    $("settings-link").hidden = inSetup;
+
     var station = get(s, ["station"]);
     var link = $("station-link");
     if (typeof station === "string" && station) {
@@ -171,8 +166,21 @@
       link.hidden = true;
     }
 
+    renderRemote(s);
     $("waiting-ap").textContent = apName();
     updateResetText();
+  }
+
+  function renderRemote(s) {
+    var connected = get(s, ["tailscale"]) === "Running";
+    var code = get(s, ["tailscale_code"]);
+    var hasCode = !connected && typeof code === "string" && code !== "";
+    $("remote-connected").hidden = !connected;
+    $("remote-code-box").hidden = !hasCode;
+    $("remote-off").hidden = connected || hasCode;
+    // Only rewritten when it changes, so a host selecting the code to copy it does not lose the selection on the next poll.
+    var codeEl = $("remote-code");
+    if (codeEl.textContent !== (hasCode ? code : "")) codeEl.textContent = hasCode ? code : "";
   }
 
   // Resolves to the parsed status, or null when it cannot be read. Keeps the last good status on failure.

@@ -1,0 +1,8 @@
+# The systemd units a release enables, one per line. apply.sh enables them, and the image build runs apply.sh.
+openwaters-agent.timer
+openwaters-status.timer
+openwaters-update.timer
+openwaters-web.service
+openwaters-netwatch.service
+openwaters-start-over.path
+openwaters-settings.path

@@ -1,20 +1,36 @@
 #!/usr/bin/env bash
-# Stands in for docker: records each call and remembers the label of the container it was last asked to run.
-# The container's state is "running" unless the test writes another to $STUB_DIR/state.
+# Stands in for docker: records each call and remembers the label and image of the container it was last
+# asked to run. The container's state is "running" unless the test writes another to $STUB_DIR/state, and it
+# started long ago unless the test writes a time to $STUB_DIR/started. A pull fails while $STUB_DIR/pull-fail
+# exists, and a run fails for the image named in $STUB_DIR/run-fail.
 echo "$*" >>"$STUB_DIR/docker.calls"
+state() { cat "$STUB_DIR/state" 2>/dev/null || echo running; }
 case $1 in
 inspect)
   [ -f "$STUB_DIR/label" ] || exit 1
-  if [ "$3" = '{{.State.Status}}' ]; then
-    cat "$STUB_DIR/state" 2>/dev/null || echo running
-    exit 0
-  fi
-  echo "$(cat "$STUB_DIR/label") $(cat "$STUB_DIR/state" 2>/dev/null || echo running)"
+  case $3 in
+  '{{.State.Status}}') state ;;
+  '{{.State.Status}} {{.State.StartedAt}}') echo "$(state) $(cat "$STUB_DIR/started" 2>/dev/null || echo 2020-01-01T00:00:00Z)" ;;
+  '{{.Config.Image}}') cat "$STUB_DIR/image" ;;
+  '{{.RestartCount}}') cat "$STUB_DIR/restarts" 2>/dev/null || echo 0 ;;
+  '{{.State.Status}} {{.Config.Image}} {{.State.StartedAt}}') echo "$(state) $(cat "$STUB_DIR/image") $(cat "$STUB_DIR/started" 2>/dev/null || echo 2020-01-01T00:00:00Z)" ;;
+  *) echo "$(cat "$STUB_DIR/label") $(state)" ;;
+  esac
   ;;
 image) exit 1 ;;
+pull) [ ! -e "$STUB_DIR/pull-fail" ] ;;
 run)
+  # Refuses a container whose image the test names in $STUB_DIR/run-fail.
+  if [ -f "$STUB_DIR/run-fail" ] && [[ " $* " == *" $(cat "$STUB_DIR/run-fail") "* ]]; then
+    rm -f "$STUB_DIR/label"
+    exit 1
+  fi
+  previous=
   for arg in "$@"; do
     case $arg in io.openwaters.spec=*) echo "${arg#*=}" >"$STUB_DIR/label" ;; esac
+    # The image is the argument before AIS-catcher's own.
+    [ "$arg" = -C ] && echo "$previous" >"$STUB_DIR/image"
+    previous=$arg
   done
   rm -f "$STUB_DIR/state"
   ;;

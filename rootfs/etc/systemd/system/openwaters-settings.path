@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for settings saved on the settings page
+
+[Path]
+PathExists=/run/openwaters-web/settings
+
+[Install]
+WantedBy=multi-user.target

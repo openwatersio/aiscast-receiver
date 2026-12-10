@@ -1,3 +1,20 @@
 #!/usr/bin/env bash
-# Stands in for tailscale: reports a device that has not joined a tailnet.
-echo '{"BackendState":"NeedsLogin"}'
+# Stands in for tailscale: a device that has not joined a tailnet. `status --json` reports the state in
+# $STUB_DIR/tailscale-state (NeedsLogin when absent), the login link in $STUB_DIR/tailscale-url and the tailnet
+# the device is in, if any, in $STUB_DIR/tailscale-tailnet. `up`
+# records its arguments and makes a login link, unless $STUB_DIR/tailscale-fail exists. Every other
+# subcommand records its arguments.
+case $1 in
+status)
+  jq -cn --arg state "$(cat "$STUB_DIR/tailscale-state" 2>/dev/null || echo NeedsLogin)" \
+    --arg url "$(cat "$STUB_DIR/tailscale-url" 2>/dev/null || true)" \
+    --arg tailnet "$(cat "$STUB_DIR/tailscale-tailnet" 2>/dev/null || true)" \
+    '{BackendState: $state, AuthURL: $url, CurrentTailnet: (if $tailnet == "" then null else {Name: $tailnet} end)}'
+  ;;
+up)
+  echo "$*" >>"$STUB_DIR/tailscale.calls"
+  [ -e "$STUB_DIR/tailscale-fail" ] && exit 1
+  echo https://login.tailscale.com/a/abc123def456 >"$STUB_DIR/tailscale-url"
+  ;;
+*) echo "$*" >>"$STUB_DIR/tailscale.calls" ;;
+esac

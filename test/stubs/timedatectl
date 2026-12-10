@@ -1,2 +1,3 @@
 #!/usr/bin/env bash
+# Stands in for timedatectl: the clock is synced unless the test writes "no" to $STUB_DIR/clock.
 cat "$STUB_DIR/clock" 2>/dev/null || echo yes

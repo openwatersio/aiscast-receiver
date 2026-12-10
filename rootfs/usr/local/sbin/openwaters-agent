@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Keeps a receiver feeding Open Waters. Every run is idempotent: it makes sure the station key, the station
-# token and the AIS-catcher container exist and match, and changes nothing that is already right.
+# token and the AIS-catcher container exist and match, applies the settings kept on the device, and changes
+# nothing that is already right. A device with no settings feeds with the defaults in agent.conf.
 set -euo pipefail
 
 CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
@@ -14,11 +15,24 @@ AISCAST_URL=${AISCAST_URL%/}
 : "${CARD_DIR:=/boot/firmware/openwaters}"
 : "${DOCKER:=docker}"
 : "${NM_CONNECTIONS_DIR:=/etc/NetworkManager/system-connections}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${CATCHER_STATS_URL:=http://127.0.0.1:8100/api/stat.json}"
+# How long AIS-catcher must have stayed up before a changed image or changed settings count as working, and how
+# many runs a change gets to reach that before the device goes back to what worked. Runs are counted, not
+# minutes, because the clock jumps when a device with no battery first syncs it.
+: "${HEALTHY_AFTER:=60}"
+: "${TRIAL_CHECKS:=3}"
+: "${SERIAL_GLOB:=/dev/ttyACM* /dev/ttyUSB*}"
+: "${SYS_TTY_DIR:=/sys/class/tty}"
+# The tailnet remote support runs in. The device stays in no other.
+: "${TAILNET:=}"
 
 KEY=$STATE_DIR/station.key
 TOKEN=$STATE_DIR/station.token
 CATCHER_DIR=$STATE_DIR/ais-catcher
 CONTAINER=ais-catcher
+SETTINGS=$STATE_DIR/settings.json
+LAST_CHANGE=$STATE_DIR/last-change.json
 
 log() { echo "openwaters-agent: $*" >&2; }
 
@@ -107,16 +121,37 @@ import_card_key() {
   mv "$KEY.new" "$KEY"
   # The card holds the only other copy, so the key must be on disk before that copy is deleted.
   sync "$KEY" "$STATE_DIR"
-  rm -f "$TOKEN"
+  forget_station
   remove_from_card "$card"
   log "installed the station key from the card"
+}
+
+# What the device kept for the station it was: its token and the record of the name aiscast was last sent.
+# The settings stay, since a new key is the same box with the same receiver, and its name is sent again for
+# the new station.
+forget_station() {
+  rm -f "$TOKEN" "$STATE_DIR/station.name" "$STATE_DIR/station.name-error"
+}
+
+# A settings file on the card sets up a kit whose name, country, receiver or outputs are known ahead of time.
+# It goes through the same check as settings saved on the settings page.
+import_card_settings() {
+  local card=$CARD_DIR/settings.json
+  [ -f "$card" ] || return 0
+  if openwaters-settings --install "$card"; then
+    rm -f "$card"
+    log "installed the settings from the card"
+  else
+    mv "$card" "$card.invalid"
+    log "ignoring $card: not a settings file"
+  fi
 }
 
 ensure_key() {
   [ -s "$KEY" ] && return 0
   (umask 077 && openssl genpkey -algorithm ed25519 -out "$KEY.new")
   mv "$KEY.new" "$KEY"
-  rm -f "$TOKEN"
+  forget_station
   log "generated a station key"
 }
 
@@ -139,6 +174,36 @@ token_station() {
   base64 -d <<<"$payload" 2>/dev/null | jq -r '.sub // empty' 2>/dev/null || true
 }
 
+# Asks aiscast for a station token with a signed request and prints the response. A name given as the first
+# argument names the station, and a second argument with an empty name clears the station's name. Returns 1 when aiscast refused the request, and 2 when it could not be asked or
+# was not in a state to answer, which is nothing this device can fix.
+request_token() {
+  local pub ts sig msg body out code
+  pub=$(public_key)
+  ts=$(date +%s)
+  msg=$(mktemp)
+  # The six signed lines: tag, key, time, bind_ip, name, vessel_name. The last is empty.
+  printf 'aiscast-key\n%s\n%s\n0\n%s\n' "$pub" "$ts" "${1:-}" >"$msg"
+  sig=$(openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$msg" | b64url)
+  rm -f "$msg"
+  # aiscast leaves the name alone when the request has none, and clears it when the request has an empty one.
+  body=$(jq -cn --arg pubkey "$pub" --argjson ts "$ts" --arg sig "$sig" --arg name "${1:-}" --arg clear "${2:-}" \
+    '{pubkey: $pubkey, ts: $ts, sig: $sig} + (if $name == "" and $clear == "" then {} else {name: $name} end)')
+  out=$(mktemp)
+  if ! code=$(curl --silent --show-error --max-time 30 --output "$out" --write-out '%{http_code}' \
+    --header 'Content-Type: application/json' --data "$body" "$AISCAST_URL/v1/keys"); then
+    rm -f "$out"
+    return 2
+  fi
+  cat "$out"
+  rm -f "$out"
+  case $code in
+  2*) return 0 ;;
+  429 | 5*) return 2 ;;
+  *) return 1 ;;
+  esac
+}
+
 ensure_token() {
   if [ -s "$TOKEN" ]; then
     [ "$(token_station)" = "ed25519:$(public_key)" ] && return 0
@@ -147,23 +212,15 @@ ensure_token() {
   fi
   if ! clock_synced; then
     log "waiting for the clock to sync before asking for a station token"
+    AGENT_STATE=waiting
     return 1
   fi
 
-  local pub ts sig msg response token
-  pub=$(public_key)
-  ts=$(date +%s)
-  msg=$(mktemp)
-  # The six signed lines: tag, key, time, bind_ip, name, vessel_name. The last two are empty.
-  printf 'aiscast-key\n%s\n%s\n0\n\n' "$pub" "$ts" >"$msg"
-  sig=$(openssl pkeyutl -sign -inkey "$KEY" -rawin -in "$msg" | b64url)
-  rm -f "$msg"
-
-  if ! response=$(curl --silent --show-error --fail-with-body --max-time 30 \
-    --header 'Content-Type: application/json' \
-    --data "$(jq -cn --arg pubkey "$pub" --argjson ts "$ts" --arg sig "$sig" '{pubkey: $pubkey, ts: $ts, sig: $sig}')" \
-    "$AISCAST_URL/v1/keys"); then
-    log "station token request failed: $response"
+  local response token result=0
+  response=$(request_token) || result=$?
+  if [ "$result" != 0 ]; then
+    [ "$result" = 2 ] && AGENT_STATE=waiting
+    log "station token request failed: ${response:0:200}"
     return 1
   fi
   # `signed` says aiscast checked the signature and now refuses unsigned requests for this key. A token from a
@@ -175,12 +232,178 @@ ensure_token() {
   fi
   (umask 077 && printf '%s\n' "$token" >"$TOKEN.new")
   mv "$TOKEN.new" "$TOKEN"
-  log "minted a station token for ed25519:$pub"
+  log "minted a station token for ed25519:$(public_key)"
+  SIGNED_AT=$(date +%s)
 }
+
+# ---- settings ----
+
+# The settings are read once, so a run works from one copy even when the settings page saves another meanwhile.
+load_settings() {
+  SETTINGS_JSON=$(jq -c 'objects' "$SETTINGS" 2>/dev/null) || true
+  [ -n "$SETTINGS_JSON" ] || SETTINGS_JSON='{}'
+}
+
+# One value from the settings, or nothing when it is unset.
+setting() {
+  jq -r "$1 // empty" <<<"$SETTINGS_JSON" 2>/dev/null || true
+}
+
+# The result of the last change the device made to itself, which the settings page shows.
+record_change() {
+  jq -cn --arg what "$1" --arg to "$2" --argjson ok "$3" --arg message "$4" --arg at "$(date -u +%FT%TZ)" \
+    '{what: $what, to: $to, ok: $ok, message: $message, at: $at}' >"$LAST_CHANGE.new" && mv "$LAST_CHANGE.new" "$LAST_CHANGE"
+}
+
+short_id() {
+  openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F
+}
+
+# The Wi-Fi country unlocks the channels and power that country allows.
+apply_host_settings() {
+  local country
+  country=$(setting .wifi_country)
+  if [[ $country =~ ^[A-Z]{2}$ ]] && [ "$(raspi-config nonint get_wifi_country 2>/dev/null)" != "$country" ]; then
+    if raspi-config nonint do_wifi_country "$country" >/dev/null 2>&1; then
+      log "set the Wi-Fi country to $country"
+    else
+      log "could not set the Wi-Fi country to $country"
+    fi
+  fi
+}
+
+# Remote support is Tailscale, joined without a key. A device that has not joined asks Tailscale for a login
+# link, and the status page shows the code that link ends in. Someone at Open Waters who is given the code
+# opens the link signed in to the Open Waters tailnet, and the device joins it. `up` waits for that sign-in,
+# so it is given a few seconds and left: the link stays valid after it returns.
+#
+# The status page is open to the local network, so anyone there can read the code and join the device to a
+# tailnet of their own. That must not hand them the device: Tailscale SSH stays off until the device finds
+# itself in the Open Waters tailnet, and it leaves any other.
+ensure_tailscale() {
+  local status state tailnet joined=$STATE_DIR/tailscale.joined
+  status=$(tailscale status --json 2>/dev/null) || return 0
+  state=$(jq -r '.BackendState // empty' <<<"$status" 2>/dev/null) || return 0
+  case $state in
+  Running)
+    tailnet=$(jq -r '.CurrentTailnet.Name // empty' <<<"$status" 2>/dev/null)
+    if [ -z "$TAILNET" ] || [ "$tailnet" != "$TAILNET" ]; then
+      rm -f "$joined"
+      tailscale set --ssh=false >/dev/null 2>&1 || true
+      # A release on trial may have brought a wrong tailnet name to a device that was joined. Logging out
+      # cannot be undone from here, so it waits until the release is confirmed or undone, and the release's
+      # check fails on the lost login.
+      if [ -e "$STATE_DIR/releases/pending/before-joined" ]; then
+        log "in the tailnet ${tailnet:-with no name}, which is not ${TAILNET:-set in $CONF}: turned Tailscale SSH off"
+        return 0
+      fi
+      tailscale logout >/dev/null 2>&1 || true
+      log "left the tailnet ${tailnet:-with no name}, which is not ${TAILNET:-set in $CONF}"
+      return 0
+    fi
+    # Set once: Tailscale keeps both, and updates itself once told to.
+    if [ ! -e "$joined" ]; then
+      tailscale set --ssh=true --auto-update=true >/dev/null 2>&1 && touch "$joined" && log "joined the tailnet $tailnet"
+    fi
+    ;;
+  NeedsLogin | Stopped | NoState)
+    rm -f "$joined"
+    [ -z "$(jq -r '.AuthURL // empty' <<<"$status" 2>/dev/null)" ] || return 0
+    # --reset, because `up` refuses to change a setting an earlier login left on unless every one is named.
+    tailscale up --reset --ssh=false --hostname="openwaters-$(short_id | tr A-F a-f)" --timeout=8s >/dev/null 2>&1 || true
+    ;;
+  esac
+}
+
+# aiscast takes a station's name in a signed token request. The token that request returns is not needed: the
+# one the device has stays valid. A name is sent once, because aiscast limits how often a name may change, so
+# a name it refuses is shown on the settings page and tried again only when the settings name another.
+apply_name() {
+  local want response error result=0
+  want=$(setting '.name | strings')
+  [[ $want != *$'\n'* ]] || return 0
+  # A station that was never named has no name to clear.
+  [ -n "$want" ] || [ -s "$STATE_DIR/station.name" ] || { rm -f "$STATE_DIR/station.name-error"; return 0; }
+  [ -e "$STATE_DIR/station.name" ] && [ "$(cat "$STATE_DIR/station.name")" = "$want" ] && return 0
+  clock_synced || return 0
+  # aiscast refuses a signed request whose time is not later than the last one's, and a run that has just
+  # minted a token signed that in this same second.
+  [ "$(date +%s)" -gt "${SIGNED_AT:-0}" ] || sleep 1
+  # aiscast answers a name it will not take with a token and the reason. Any other refusal may come from
+  # something between the device and aiscast, and is tried again.
+  response=$(request_token "$want" clear) || result=$?
+  if [ "$result" != 0 ]; then
+    # What is on file is about the last name that was sent, not this one.
+    rm -f "$STATE_DIR/station.name-error"
+    log "could not name the station, trying again on the next run: ${response:0:200}"
+    return 0
+  fi
+  printf '%s\n' "$want" >"$STATE_DIR/station.name"
+  error=$(jq -r '.name_error // empty' <<<"$response" 2>/dev/null || true)
+  if [ -n "$error" ]; then
+    printf '%s\n' "$error" >"$STATE_DIR/station.name-error"
+    log "aiscast did not take the name $want: $error"
+  else
+    rm -f "$STATE_DIR/station.name-error"
+    log "named the station ${want:-nothing}"
+  fi
+}
+
+# ---- AIS-catcher ----
+
+# Receivers AIS-catcher cannot find by itself. A dAISy is a serial port that sends NMEA at 38400 baud, with the
+# USB ID 16d0:0b03 in the manufacturer's driver file and the usb.ids list. The port is the one whose USB device
+# has that ID, since a GPS or another serial device may be attached too. Prints the receiver settings for the
+# first one attached, or null.
+detected_receiver() {
+  local port usb
+  # shellcheck disable=SC2086
+  for port in $SERIAL_GLOB; do
+    [ -c "$port" ] || continue
+    # The port's device in sysfs is a USB interface, and the directory above it is the USB device.
+    usb=$SYS_TTY_DIR/$(basename "$port")/device/..
+    if [ "$(cat "$usb/idVendor" 2>/dev/null)" = 16d0 ] && [ "$(cat "$usb/idProduct" 2>/dev/null)" = 0b03 ]; then
+      jq -cn --arg port "$port" '{input: "serialport", serialport: {port: $port, baudrate: 38400}}'
+      return 0
+    fi
+  done
+  echo null
+}
+
+# What the device should run: the image agent.conf pins, and the receiver and outputs the settings name.
+# The receiver is, in order: AIS-catcher's own receiver configuration from the settings, a receiver found
+# above, or the gain, frequency correction and bias tee from the settings for a receiver AIS-catcher finds by
+# itself. Outputs become AIS-catcher's `udp` and `tcp` lists.
+desired_spec() {
+  jq -cn --arg image "$AIS_CATCHER_IMAGE" --argjson detected "$(detected_receiver)" --argjson s "$SETTINGS_JSON" '
+    (($s.receiver | objects) // {}) as $r |
+    ((if $r.gain != null or $r.bias_tee == true then
+        {rtlsdr: ((if $r.gain != null then {tuner: $r.gain} else {} end) + (if $r.bias_tee == true then {biastee: true} else {} end))}
+      else {} end)
+      + (if ($r.ppm // 0) != 0 then {freqoffset: $r.ppm} else {} end)) as $tuning |
+    [($s.outputs | arrays // [])[] | objects] as $outputs |
+    {
+      image: $image,
+      receiver: (($r.config | select(type == "object" or type == "array"))
+        // (if $detected != null then $detected elif $tuning != {} then $tuning else null end)),
+      outputs: (if ($outputs | length) == 0 then null else
+        ({udp: [$outputs[] | select(.type == "udp") | {host, port: (.port | tostring)}],
+          tcp: [$outputs[] | select(.type == "tcp") | {host, port: (.port | tostring)}]}
+          | with_entries(select(.value | length > 0))) end)
+    }'
+}
+
+spec_id() { printf '%s' "$1" | sha256sum | cut -c1-16; }
+# A spec's receiver settings and outputs, without its image.
+settings_id() { jq -c '{receiver, outputs}' <<<"${1:-null}" 2>/dev/null | sha256sum | cut -c1-16; }
 
 # AIS-catcher's web server is its dashboard of the vessels the receiver hears, which the status page links
 # to, and the source of the message counts the status page shows. It serves no settings and not the token.
 # With no receiver named, AIS-catcher opens the first SDR it finds with its own defaults for that type.
+#
+# The receiver and outputs are in AIS-catcher's own configuration format. A receiver is either the keys of one
+# receiver, which AIS-catcher accepts in the main section, or its `receiver` list. Neither can replace the
+# Open Waters feed or the web server: an output of a kind the device already has is added beside it.
 write_catcher_config() {
   local host=${AISCAST_URL#*://} scheme=wssmqtt port=443
   # A plain-HTTP aiscast is a development server, which AIS-catcher reaches as MQTT over an unencrypted WebSocket.
@@ -191,27 +414,31 @@ write_catcher_config() {
     port=${host##*:} host=${host%:*}
   fi
   mkdir -p "$CATCHER_DIR"
-  (umask 077 && jq -n --arg url "$scheme://x:$(cat "$TOKEN")@$host:$port/v1/stream" '{
-    config: "aiscatcher",
-    version: 1,
-    mqtt: [{url: $url, msgformat: "NMEA"}],
-    server: [{port: "8100"}],
-    screen: "0"
-  }' >"$CATCHER_DIR/config.json.new")
+  (umask 077 && jq -n --arg url "$scheme://x:$(cat "$TOKEN")@$host:$port/v1/stream" --argjson spec "$1" '
+    def ours: del(.config, .version, .server, .screen);
+    {
+      config: "aiscatcher",
+      version: 1,
+      mqtt: [{url: $url, msgformat: "NMEA"}],
+      server: [{port: "8100"}],
+      screen: "0"
+    } as $base |
+    ($spec.receiver | if type == "array" then {receiver: .} elif type == "object" then ours | del(.mqtt) else {} end) as $receiver |
+    reduce ($receiver + (($spec.outputs // {}) | ours | del(.receiver)) | to_entries[]) as $e ($base;
+      if has($e.key) | not then .[$e.key] = $e.value
+      elif ($e.value | type) == "array" then .[$e.key] += $e.value
+      else . end)
+  ' >"$CATCHER_DIR/config.json.new")
   mv "$CATCHER_DIR/config.json.new" "$CATCHER_DIR/config.json"
 }
 
-# The container carries a hash of its image and config as a label, so a run that finds the same hash leaves a
-# working receiver alone and a run that finds another replaces it. A container that is restarting is waiting
-# for a receiver to be plugged in. One in any other state, such as created but never started, would stay that
-# way under Docker's restart policy, so it is replaced.
-ensure_container() {
-  write_catcher_config
-  local want have
-  # USB character devices are major 189. The cgroup rule with the /dev/bus/usb mount lets the container open a
-  # receiver that is plugged in after it starts, which --device cannot. Docker restarts AIS-catcher when it
-  # exits for want of a receiver, so one plugged in later is picked up.
-  local options=(
+# USB character devices are major 189. The cgroup rule with the /dev/bus/usb mount lets the container open a
+# receiver that is plugged in after it starts, which --device cannot. Docker restarts AIS-catcher when it
+# exits for want of a receiver, so one plugged in later is picked up. A serial port is passed by name, so a
+# serial receiver plugged in later is picked up by the run that next finds it.
+container_options() {
+  local dev
+  OPTIONS=(
     --restart unless-stopped
     --log-opt max-size=5m --log-opt max-file=2
     --device-cgroup-rule 'c 189:* rwm'
@@ -219,37 +446,224 @@ ensure_container() {
     --volume "$CATCHER_DIR/config.json:/config.json:ro"
     --publish 8100:8100
   )
-  # The options are part of what the container is, so changing them replaces it too.
-  want=$( (echo "$AIS_CATCHER_IMAGE" "${options[*]}" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1)
-  have=$("$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}} {{.State.Status}}' "$CONTAINER" 2>/dev/null || true)
+  # shellcheck disable=SC2086
+  for dev in $SERIAL_GLOB; do
+    [ -c "$dev" ] && OPTIONS+=(--device "$dev")
+  done
+  return 0
+}
+
+# Writes the config for a spec and prints the hash a container of it carries as a label. The options are part
+# of what the container is, so changing them replaces it too.
+container_label() {
+  write_catcher_config "$1"
+  container_options
+  (jq -r .image <<<"$1" && echo "${OPTIONS[*]}" && cat "$CATCHER_DIR/config.json") | sha256sum | cut -d' ' -f1
+}
+
+container_state() {
+  "$DOCKER" inspect --format '{{index .Config.Labels "io.openwaters.spec"}} {{.State.Status}}' "$CONTAINER" 2>/dev/null || true
+}
+
+# AIS-catcher has stayed up, which it does only with a receiver it can open, and its web server answers.
+catcher_healthy() {
+  local status started
+  read -r status started < <("$DOCKER" inspect --format '{{.State.Status}} {{.State.StartedAt}}' "$CONTAINER" 2>/dev/null) || return 1
+  [ "$status" = running ] || return 1
+  started=$(date -d "$started" +%s 2>/dev/null) || return 1
+  [ $(($(date +%s) - started)) -ge "$HEALTHY_AFTER" ] || return 1
+  curl --silent --fail --max-time 5 --output /dev/null "$CATCHER_STATS_URL"
+}
+
+# AIS-catcher is running and has not been up long enough to be judged.
+catcher_young() {
+  local status started
+  read -r status started < <("$DOCKER" inspect --format '{{.State.Status}} {{.State.StartedAt}}' "$CONTAINER" 2>/dev/null) || return 1
+  [ "$status" = running ] || return 1
+  # One that Docker has restarted is young every time it is looked at, and is not staying up.
+  [ "$("$DOCKER" inspect --format '{{.RestartCount}}' "$CONTAINER" 2>/dev/null)" = 0 ] || return 1
+  started=$(date -d "$started" +%s 2>/dev/null) || return 1
+  [ $(($(date +%s) - started)) -lt "$HEALTHY_AFTER" ]
+}
+
+# Sets a spec aside after it did not come up. When its receiver settings or outputs differ from the spec that
+# worked, they are what is set aside, whatever image they ran on: a later release with another image is then
+# tried with the settings that worked, and not undone for settings the host saved. When only the image
+# differs, that spec is set aside.
+give_up() {
+  local good
+  good=$(cat "$STATE_DIR/spec.good" 2>/dev/null || true)
+  if [ "$(settings_id "$1")" != "$(settings_id "$good")" ]; then
+    settings_id "$1" >"$STATE_DIR/spec.failed-settings"
+  else
+    spec_id "$1" >"$STATE_DIR/spec.failed"
+  fi
+  rm -f "$STATE_DIR/spec.trial"
+}
+
+# Judges a spec the device changed to. One that comes up is kept as the one that works. One that has not come
+# up after TRIAL_CHECKS runs is given up, and the run returns to the spec that worked, if the receiver was
+# working under it when the change was made. With nothing that worked to go back to, such as a receiver that
+# needs these very settings, the change stays. Returns 1 when the spec was given up.
+judge_spec() {
+  local id trial=$STATE_DIR/spec.trial checks
+  id=$(spec_id "$1")
+  if [ -s "$trial" ] && [ "$(jq -r .id "$trial" 2>/dev/null)" != "$id" ]; then
+    # A change that replaces one still on trial is judged against what worked before both.
+    PREVIOUS_HEALTHY=$(jq -r '.previous_healthy // false' "$trial" 2>/dev/null)
+    rm -f "$trial"
+  fi
+  case $(container_state) in
+  "$(container_label "$1") "*) ;;
+  *) return 0 ;;
+  esac
+  if catcher_healthy; then
+    printf '%s\n' "$1" >"$STATE_DIR/spec.good.new" && mv "$STATE_DIR/spec.good.new" "$STATE_DIR/spec.good"
+    if [ -s "$trial" ]; then
+      rm -f "$trial"
+      # The image the device went on from is no longer needed, and a card holds only so many.
+      "$DOCKER" image prune --all --force >/dev/null 2>&1 || true
+      record_change ais_catcher "$(jq -r .image <<<"$1")" true "The receiver is working with the change"
+      log "AIS-catcher is up with its changed settings"
+    fi
+    return 0
+  fi
+  [ -s "$trial" ] || return 0
+  # Saving settings starts a run, so runs can come seconds apart. A container that is up and has not had
+  # its minute yet is not counted against the change.
+  ! catcher_young || return 0
+  checks=$(($(jq -r '.checks // 0' "$trial") + 1))
+  jq -c --argjson checks "$checks" '.checks = $checks' "$trial" >"$trial.new" && mv "$trial.new" "$trial"
+  [ "$checks" -ge "$TRIAL_CHECKS" ] || return 0
+  if [ "$(jq -r .previous_healthy "$trial")" = true ] && [ -s "$STATE_DIR/spec.good" ]; then
+    give_up "$1"
+    record_change ais_catcher "$(jq -r .image <<<"$1")" false "The receiver did not work with the change, so it went back to the settings that worked"
+    log "AIS-catcher did not stay up with its changed settings, going back to the ones that worked"
+    return 1
+  fi
+  if [ "$(jq -r '.reported // false' "$trial")" != true ]; then
+    jq -c '.reported = true' "$trial" >"$trial.new" && mv "$trial.new" "$trial"
+    record_change ais_catcher "$(jq -r .image <<<"$1")" false "The receiver is not working with these settings, and was not working before them"
+  fi
+  return 0
+}
+
+# The container carries a hash of its image, options and config as a label, so a run that finds the same hash
+# leaves a working receiver alone and a run that finds another replaces it. A container that is restarting is
+# waiting for a receiver to be plugged in. One in any other state, such as created but never started, would
+# stay that way under Docker's restart policy, so it is replaced.
+start_container() {
+  local want have image good
+  want=$(container_label "$1")
+  have=$(container_state)
   case $have in
   "$want running" | "$want restarting") return 0 ;;
   esac
 
-  if ! "$DOCKER" image inspect "$AIS_CATCHER_IMAGE" >/dev/null 2>&1; then
-    "$DOCKER" pull --quiet "$AIS_CATCHER_IMAGE" >/dev/null
+  image=$(jq -r .image <<<"$1")
+  if ! "$DOCKER" image inspect "$image" >/dev/null 2>&1 && ! "$DOCKER" pull --quiet "$image" >/dev/null; then
+    AGENT_STATE=waiting
+    # What is running goes on running until the image can be had.
+    case $have in
+    *" running" | *" restarting")
+      log "could not pull $image, leaving AIS-catcher as it is"
+      return 0
+      ;;
+    esac
+    return 1
   fi
+  # A change away from a spec that worked is a trial, judged by the runs that follow.
+  good=$(cat "$STATE_DIR/spec.good" 2>/dev/null || true)
+  local trial=
+  if [ -n "$good" ] && [ "$(spec_id "$good")" != "$(spec_id "$1")" ]; then
+    trial=1
+    if [ ! -s "$STATE_DIR/spec.trial" ]; then
+      # The receiver was working if AIS-catcher is up and answering. How long it has been up is not asked, so
+      # a change that arrives just after a boot is still judged against a receiver that works.
+      jq -cn --arg id "$(spec_id "$1")" \
+        --argjson healthy "${PREVIOUS_HEALTHY:-$(HEALTHY_AFTER=0 catcher_healthy && echo true || echo false)}" \
+        '{id: $id, previous_healthy: $healthy, checks: 0}' >"$STATE_DIR/spec.trial"
+    fi
+  fi
+  # container_label ran in a subshell, so the options it hashed are set here for the run.
+  container_options
   "$DOCKER" rm --force "$CONTAINER" >/dev/null 2>&1 || true
-  "$DOCKER" run --detach --name "$CONTAINER" --label "io.openwaters.spec=$want" "${options[@]}" \
-    "$AIS_CATCHER_IMAGE" -C /config.json >/dev/null
-  log "started AIS-catcher from $AIS_CATCHER_IMAGE"
+  if ! "$DOCKER" run --detach --name "$CONTAINER" --label "io.openwaters.spec=$want" "${OPTIONS[@]}" \
+    "$image" -C /config.json >/dev/null; then
+    # Docker refused the container, and the one that was running is gone. A change is given up at once for
+    # the spec that worked. Without one there is nothing else to start, and the next run tries again.
+    [ -n "$trial" ] || return 1
+    give_up "$1"
+    record_change ais_catcher "$image" false "The receiver could not start with the change, so it went back to the settings that worked"
+    log "Docker could not start AIS-catcher from $image, going back to the settings that worked"
+    start_container "$good"
+    return
+  fi
+  log "started AIS-catcher from $image"
 }
+
+ensure_container() {
+  local desired active
+  desired=$(desired_spec)
+  active=$desired
+  # Settings that were given up stay given up until the settings change. The device runs the settings that
+  # worked, on the image that is pinned now.
+  if [ -s "$STATE_DIR/spec.failed-settings" ]; then
+    if [ "$(cat "$STATE_DIR/spec.failed-settings")" = "$(settings_id "$desired")" ] && [ -s "$STATE_DIR/spec.good" ]; then
+      active=$(jq -c --arg image "$(jq -r .image <<<"$desired")" '.image = $image' "$STATE_DIR/spec.good")
+    else
+      rm -f "$STATE_DIR/spec.failed-settings"
+    fi
+  fi
+  # An image that was given up stays given up until another is pinned.
+  if [ -s "$STATE_DIR/spec.failed" ]; then
+    if [ "$(cat "$STATE_DIR/spec.failed")" = "$(spec_id "$active")" ] && [ -s "$STATE_DIR/spec.good" ]; then
+      active=$(cat "$STATE_DIR/spec.good")
+    else
+      rm -f "$STATE_DIR/spec.failed"
+    fi
+  fi
+  if ! judge_spec "$active"; then
+    active=$(cat "$STATE_DIR/spec.good")
+  fi
+  start_container "$active"
+}
+
+PREVIOUS_HEALTHY=
+SIGNED_AT=
+# What this run came to, for the check a release makes of itself: `ok`, `waiting` when it stopped for something
+# outside the device, such as the clock, aiscast or an image it could not pull, and `failed` otherwise.
+AGENT_STATE=failed
 
 main() {
   if [ "$(id -u)" != 0 ]; then
     log "must run as root"
     exit 1
   fi
-  mkdir -p "$STATE_DIR"
+  mkdir -p "$STATE_DIR" "$RUN_DIR"
   chmod 700 "$STATE_DIR"
-  # openwaters-start-over removes what this run writes, so the two never run at once.
+  # openwaters-start-over and openwaters-update remove or replace what this run uses, so they never run at once.
   exec 8>"$STATE_DIR/.lock"
   flock 8
+  trap 'echo "$AGENT_STATE" >"$RUN_DIR/agent-state"' EXIT
+  # apply.sh leaves the setup watcher alone while its access point is up, and asks for this once it is not.
+  if [ -e "$RUN_DIR/restart-netwatch" ] && [ ! -e "$RUN_DIR/setup" ]; then
+    rm -f "$RUN_DIR/restart-netwatch"
+    systemctl restart --no-block openwaters-netwatch.service || true
+  fi
   import_card_connections
   import_card_key
+  import_card_settings
   ensure_key
+  load_settings
+  # Remote support comes before the token, so a device aiscast is refusing can still be reached and fixed.
+  apply_host_settings || true
+  ensure_tailscale || true
   ensure_token
+  apply_name || true
   ensure_container
+  # A run that got to the end but could not pull an image is still waiting for it.
+  [ "$AGENT_STATE" = waiting ] || AGENT_STATE=ok
 }
 
 main "$@"

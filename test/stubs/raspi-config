@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stands in for raspi-config: remembers the Wi-Fi country it was last given and records each change.
+case "$2" in
+get_wifi_country) cat "$STUB_DIR/wifi-country" 2>/dev/null || exit 1 ;;
+do_wifi_country)
+  echo "$3" >"$STUB_DIR/wifi-country"
+  echo "do_wifi_country $3" >>"$STUB_DIR/raspi-config.calls"
+  ;;
+esac

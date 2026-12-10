@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stands in for apt-get: records each call. An install puts the packages in, unless $STUB_DIR/apt-fail exists.
+echo "$*" >>"$STUB_DIR/apt.calls"
+[ "$1" = install ] || exit 0
+[ ! -e "$STUB_DIR/apt-fail" ] || exit 100
+rm -f "$STUB_DIR/missing-packages"

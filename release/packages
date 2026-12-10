@@ -1,0 +1,14 @@
+# The Debian packages the files in rootfs/ need, one per line. apply.sh installs any that a device lacks.
+# The image layer in image/layer/openwaters-receiver.yaml installs them too, and the image build stops when it
+# misses one.
+avahi-daemon
+curl
+jq
+openssl
+usbutils
+iw
+python3
+dnsmasq-base
+tailscale
+unattended-upgrades
+raspi-config
