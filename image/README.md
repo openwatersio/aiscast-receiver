@@ -40,7 +40,7 @@ The machine needs passwordless sudo (the OrbStack default), network access for t
 - `/etc/openwaters/version`, the image version the status page shows.
 - Hostname `openwaters` and timezone UTC. The `pi` user exists with a locked password, an empty `authorized_keys` and no sudo rights; root is locked. SSH host keys are generated on first boot. The `sudo` package stays installed because Raspberry Pi's `raspinfo` depends on it.
 - An empty `/etc/resolv.conf`, which NetworkManager fills once it has a connection.
-- `openwaters-expand-rootfs.service`, which grows the root partition and filesystem to fill the card. It runs on every boot and changes nothing once they fill it.
+- `openwaters-expand-rootfs.service`, which grows the root partition and filesystem to fill the card. It runs on every boot and changes nothing once the partition and filesystem fill the card.
 - The repository's `rootfs/` directory, copied onto the root filesystem after all packages are installed. File modes and symlinks are kept, ownership becomes root, and directories that already exist in the image keep their own modes. A missing or empty `rootfs/` is skipped. After the copy, the users in `sysusers.d` are created and the agent timer, status timer, status page, start over watch and setup watcher units are enabled. A unit that is missing stops the build.
 - Kernel, boot firmware, EEPROM and wireless firmware packages (`linux-image-*`, `raspi-firmware`, `rpi-eeprom`, `firmware-brcm80211`, `bluez-firmware`) held with `apt-mark hold`, so unattended-upgrades never changes them. They change only with a new image.
 

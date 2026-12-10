@@ -54,7 +54,10 @@ if [ -n "$dev_key" ]; then
   if [ -f "$dev_key" ]; then
     dev_key=$(cat "$dev_key")
   fi
-  if ! [[ $dev_key =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]{40,}=*(\ .*)?$ ]]; then
+  # One line that ssh-keygen can parse as a key. A pattern alone accepts
+  # text that looks like a key and can never log in.
+  if [[ $dev_key == *$'\n'* ]] || ! [[ $dev_key =~ ^(ssh|ecdsa|sk)-[A-Za-z0-9@.-]+\ [A-Za-z0-9+/]{40,}=*(\ .*)?$ ]] ||
+    ! printf '%s\n' "$dev_key" | ssh-keygen -l -f - >/dev/null 2>&1; then
     echo "build.sh: OPENWATERS_DEV_SSH_PUBKEY is neither a public key nor a file holding one" >&2
     exit 1
   fi
