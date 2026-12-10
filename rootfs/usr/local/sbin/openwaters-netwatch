@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# Starts the Wi-Fi setup access point when the device has no network. It reads nothing the agent writes
+# except the station key for the access point's name, so setup still works when the agent is failing.
+#
+# "No network" means NetworkManager has no connection with a route out. It does not mean Open Waters is
+# unreachable: an outage there must not send every receiver into setup mode.
+set -uo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${UI_DIR:=$RUN_DIR/ui}"
+: "${NM_CONNECTIONS_DIR:=/etc/NetworkManager/system-connections}"
+# About how long the device may be offline before the access point starts. A router that is rebooting gets
+# this long to come back.
+: "${OFFLINE_GRACE:=180}"
+# The same wait for a receiver with no saved Wi-Fi network: long enough for Ethernet to come up after boot.
+: "${NEW_GRACE:=45}"
+# How long the access point waits for someone to open the setup page. When nobody does, it closes so the
+# device can try its saved networks again: the network may have come back.
+: "${SETUP_WINDOW:=300}"
+# The longest the access point stays up once someone has opened the page and left without finishing.
+: "${SETUP_LIMIT:=1800}"
+# How long saved networks get between two rounds of the access point.
+: "${RETRY_PAUSE:=60}"
+: "${POLL:=15}"
+
+log() { echo "openwaters-netwatch: $*" >&2; }
+
+online() {
+  case $(nmcli -t -f STATE general 2>/dev/null) in
+  connected | "connected (site only)") return 0 ;;
+  esac
+  return 1
+}
+
+has_wifi() {
+  nmcli -t -f TYPE device 2>/dev/null | grep -qx wifi
+}
+
+wired() {
+  nmcli -t -f TYPE,STATE device 2>/dev/null | grep -qx ethernet:connected
+}
+
+# With no Wi-Fi network saved there is nothing to wait for, so a new receiver offers setup soon after
+# it boots.
+saved_wifi() {
+  nmcli -t -f TYPE connection show 2>/dev/null | grep -qx 802-11-wireless
+}
+
+# A few characters of the station key's hash, enough to tell two kits apart on a phone's Wi-Fi list.
+short_id() {
+  local pub
+  pub=$(openssl pkey -in "$STATE_DIR/station.key" -pubout -outform DER 2>/dev/null | tail -c 32 | base64)
+  if [ -n "$pub" ]; then
+    printf %s "$pub" | base64 -d | sha256sum | cut -c1-4 | tr a-f A-F
+  else
+    echo SETUP
+  fi
+}
+
+# wifi-connect deletes the saved connection for a network before it tries the password it was given, so
+# a mistyped password would lose a connection that worked. The saved Wi-Fi connections are copied aside
+# while the access point is up.
+keep_wifi_connections() {
+  local f
+  rm -rf "$STATE_DIR/setup-connections"
+  mkdir -p "$STATE_DIR/setup-connections"
+  for f in "$NM_CONNECTIONS_DIR"/*; do
+    # Both names NetworkManager takes for the type. An access point is wifi-connect's own, left by a run
+    # that was cut short.
+    if [ -f "$f" ] && tr -d '\r' <"$f" | grep -Eq '^type=(wifi|802-11-wireless)$' && ! grep -q '^mode=ap' "$f"; then
+      cp -p "$f" "$STATE_DIR/setup-connections/" && sync "$STATE_DIR/setup-connections/$(basename "$f")"
+    fi
+  done
+  sync "$STATE_DIR/setup-connections"
+}
+
+# Puts back each copied connection whose network has no saved connection any more.
+restore_wifi_connections() {
+  local f ssid
+  for f in "$STATE_DIR/setup-connections"/*; do
+    [ -f "$f" ] || continue
+    ssid=$(grep -m1 '^ssid=' "$f" | tr -d '\r')
+    # Never over a file that is there: it is newer than the copy.
+    if [ -n "$ssid" ] && [ ! -e "$NM_CONNECTIONS_DIR/$(basename "$f")" ] &&
+      ! grep -qsxF -e "$ssid" -e "$ssid"$'\r' "$NM_CONNECTIONS_DIR"/*; then
+      if install -m 600 -o root -g root "$f" "$NM_CONNECTIONS_DIR/$(basename "$f")"; then
+        nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$f")" >/dev/null 2>&1
+        log "put back the saved connection for ${ssid#ssid=}"
+      fi
+    fi
+  done
+  rm -rf "$STATE_DIR/setup-connections"
+}
+
+# Undoes what run_setup changes. It also runs when the watcher starts, because a watcher that was stopped
+# partway leaves the status page stopped and the device marked as in setup.
+end_setup() {
+  rm -f "$RUN_DIR/setup"
+  [ -d "$STATE_DIR/setup-connections" ] && restore_wifi_connections
+  systemctl start openwaters-web.service
+}
+
+portal=
+stop_portal() {
+  if [ -n "$portal" ]; then
+    kill "$portal" 2>/dev/null
+    wait "$portal" 2>/dev/null
+    portal=
+  fi
+}
+
+# $1 is "asked" when a person asked for setup, and then a wired connection does not end it.
+run_setup() {
+  local ssid rc=0 why=${1:-}
+  ssid=OpenWaters-$(short_id)
+  mkdir -p "$RUN_DIR"
+  rm -f "$RUN_DIR/setup-now"
+  touch "$RUN_DIR/setup"
+  keep_wifi_connections
+  # wifi-connect serves the same page on the access point and needs port 80 for its captive portal.
+  systemctl stop openwaters-web.service
+  openwaters-status || true
+  log "starting the setup access point $ssid"
+  # wifi-connect exits by itself when the device joins a network, or when nobody opens the page within
+  # the window. Once someone has opened it, only the limit ends it.
+  timeout --signal=TERM --kill-after=15 "$SETUP_LIMIT" wifi-connect --portal-ssid "$ssid" --ui-directory "$UI_DIR" \
+    --activity-timeout "$SETUP_WINDOW" &
+  portal=$!
+  while kill -0 "$portal" 2>/dev/null; do
+    # A cable plugged in during setup is the answer to having no network, when it leads somewhere.
+    if [ "$why" != asked ] && wired && online; then
+      log "a wired connection came up, closing the setup access point"
+      stop_portal
+      break
+    fi
+    sleep "${SETUP_POLL:-5}"
+  done
+  if [ -n "$portal" ]; then
+    wait "$portal" || rc=$?
+    portal=
+  fi
+  end_setup
+  openwaters-status || true
+  log "the setup access point closed with status $rc"
+}
+
+trap 'stop_portal; end_setup; exit 0' TERM INT
+if [ -e "$RUN_DIR/setup" ] || [ -d "$STATE_DIR/setup-connections" ]; then
+  end_setup
+fi
+
+offline_for=0
+while true; do
+  if saved_wifi; then grace=$OFFLINE_GRACE; else grace=$NEW_GRACE; fi
+  # Start over is forgetting the saved networks and will ask for the access point when it is ready.
+  if [ -e "$RUN_DIR/starting-over" ]; then
+    offline_for=0
+  elif [ -e "$RUN_DIR/setup-now" ] && has_wifi; then
+    run_setup asked
+    offline_for=$((grace - RETRY_PAUSE))
+  elif online; then
+    offline_for=0
+  elif has_wifi; then
+    offline_for=$((offline_for + POLL))
+    if [ "$offline_for" -ge "$grace" ]; then
+      run_setup
+      if saved_wifi; then grace=$OFFLINE_GRACE; else grace=$NEW_GRACE; fi
+      offline_for=$((grace - RETRY_PAUSE))
+    fi
+  fi
+  # A test runs one pass at a time.
+  [ -n "${NETWATCH_ONCE:-}" ] && exit 0
+  sleep "$POLL"
+done

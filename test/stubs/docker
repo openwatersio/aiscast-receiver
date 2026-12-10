@@ -5,6 +5,10 @@ echo "$*" >>"$STUB_DIR/docker.calls"
 case $1 in
 inspect)
   [ -f "$STUB_DIR/label" ] || exit 1
+  if [ "$3" = '{{.State.Status}}' ]; then
+    cat "$STUB_DIR/state" 2>/dev/null || echo running
+    exit 0
+  fi
   echo "$(cat "$STUB_DIR/label") $(cat "$STUB_DIR/state" 2>/dev/null || echo running)"
   ;;
 image) exit 1 ;;

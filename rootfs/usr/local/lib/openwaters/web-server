@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Serves the status page on the local network.
+
+The page is static files plus one action, start over. This server runs
+unprivileged: it cannot change anything itself, and for start over it only
+leaves a request file that a root service picks up. It has no route that
+reads or changes Wi-Fi settings, which are entered only on the setup access
+point.
+"""
+
+import http.server
+import ipaddress
+import json
+import os
+import socket
+import sys
+import tempfile
+
+UI_DIR = os.environ.get("OPENWATERS_UI_DIR", "/run/openwaters/ui")
+REQUEST_DIR = os.environ.get("OPENWATERS_REQUEST_DIR", "/run/openwaters-web")
+PORT = int(os.environ.get("OPENWATERS_WEB_PORT", "80"))
+
+
+def own_host(host):
+    """Whether a Host header names this device.
+
+    A page on another site can point its own name at this device's address,
+    and the browser then treats that page as this one. Its requests still
+    carry the other name, so only an address or this device's own name is
+    answered.
+    """
+    host = (host or "").strip().lower()
+    if host.startswith("["):
+        host = host[1:].split("]")[0]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    name = socket.gethostname().lower()
+    # avahi adds -2, -3 to the name when another device on the network has it.
+    names = {"localhost", name, name + ".local"}
+    if host in names:
+        return True
+    stem, dot, rest = host.partition(".")
+    base, dash, n = stem.rpartition("-")
+    if stem != name and not (base == name and n.isdigit()):
+        return False
+    # Names a home router or Tailscale gives the device. A page on another
+    # site cannot point a name under these at an address of its choosing.
+    return rest in ("", "local", "lan", "home.arpa") or rest.endswith(".ts.net")
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    server_version = "openwaters"
+    sys_version = ""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=UI_DIR, **kwargs)
+
+    def allowed(self):
+        if not own_host(self.headers.get("Host")):
+            self.send_error(421)
+            return False
+        path = self.path.split("?", 1)[0]
+        if path in ("/", "/index.html") or path.startswith("/static/"):
+            return True
+        self.send_error(404)
+        return False
+
+    def do_GET(self):
+        if self.allowed():
+            super().do_GET()
+
+    def do_HEAD(self):
+        if self.allowed():
+            super().do_HEAD()
+
+    def do_POST(self):
+        if not own_host(self.headers.get("Host")):
+            self.send_error(421)
+            return
+        if self.path != "/start-over":
+            self.send_error(404)
+            return
+        # A browser names the page a request comes from, and this action is
+        # only for this device's own page.
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != "http://" + self.headers.get("Host", ""):
+            self.send_error(403)
+            return
+        # A page on another site can make a visitor's browser post here, but
+        # not with this header or content type unless this server allows it
+        # in a preflight, which it never answers.
+        if self.headers.get("X-Openwaters-Request") != "1" or not self.headers.get(
+            "Content-Type", ""
+        ).startswith("application/json"):
+            self.send_error(403)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 1024:
+                raise ValueError
+            body = json.loads(self.rfile.read(length))
+            identity = body.get("identity") is True
+        except (ValueError, AttributeError):
+            self.send_error(400)
+            return
+        # Each request is written under its own name and renamed into
+        # place, so two at once cannot share a half-written file.
+        fd, tmp = tempfile.mkstemp(dir=REQUEST_DIR, prefix=".start-over.")
+        with os.fdopen(fd, "w") as f:
+            f.write("identity" if identity else "settings")
+        os.replace(tmp, os.path.join(REQUEST_DIR, "start-over"))
+        print(f"start over requested, identity={identity}", file=sys.stderr, flush=True)
+        self.send_response(202)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"accepted":true}\n')
+
+    def end_headers(self):
+        # The status file changes every minute and the page polls it.
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'self'")
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        # The page polls, so logging every request would fill the journal.
+        pass
+
+
+class Server(http.server.ThreadingHTTPServer):
+    # One socket for IPv4 and IPv6, so openwaters.local works whichever
+    # address mDNS hands a browser.
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
+if __name__ == "__main__":
+    Server(("::", PORT), Handler).serve_forever()

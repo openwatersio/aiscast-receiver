@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Open Waters receiver</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="brand">Open Waters receiver</p>
+    <h1 id="receiver-name">Receiver</h1>
+    <p id="verdict" class="verdict" role="status" aria-live="polite">Checking the receiver...</p>
+  </header>
+
+  <section id="setup" hidden aria-labelledby="setup-title">
+    <h2 id="setup-title">Connect to Wi-Fi</h2>
+
+    <div id="setup-pick">
+      <p id="networks-msg" class="muted" role="status" aria-live="polite"></p>
+      <ul id="networks" class="networks"></ul>
+      <p class="muted small">This list was made when the setup network started. If your network is missing, move the receiver closer to your router, then unplug the receiver and plug it back in. It will look again.</p>
+      <div class="row">
+        <button type="button" id="other">My network is not listed</button>
+      </div>
+    </div>
+
+    <form id="join" hidden autocomplete="off">
+      <p class="chosen">Network: <strong id="join-name"></strong></p>
+      <div id="other-field" hidden class="field">
+        <label for="join-ssid">Network name</label>
+        <input id="join-ssid" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32">
+        <p class="muted small">This works for a network that was switched on after the list was made. Hidden networks (ones that do not broadcast their name) are not supported.</p>
+      </div>
+      <div id="identity-field" hidden class="field">
+        <label for="join-identity">Username</label>
+        <input id="join-identity" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off">
+      </div>
+      <div id="pass-field" class="field">
+        <label for="join-pass" id="join-pass-label">Password</label>
+        <input id="join-pass" type="password" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="new-password">
+        <label class="check"><input id="join-show" type="checkbox"> Show password</label>
+      </div>
+      <p id="join-error" class="error" role="alert" aria-live="assertive"></p>
+      <div class="row">
+        <button type="submit" class="primary" id="join-submit">Connect</button>
+        <button type="button" id="join-cancel">Back</button>
+      </div>
+    </form>
+
+    <div id="waiting" hidden role="status" aria-live="polite">
+      <h3>Trying to join <span id="waiting-name"></span></h3>
+      <p>The receiver is now trying to join this network. The setup network <strong id="waiting-ap">OpenWaters</strong> will disappear while it tries.</p>
+      <p>If the setup network comes back in about a minute, the password was wrong or the receiver could not find the network. Reconnect to the setup network and try again.</p>
+      <p>If it does not come back, the receiver joined. Its status is then at <strong>http://openwaters.local</strong> on that network. A second receiver on the same network is at <strong>http://openwaters-2.local</strong>.</p>
+    </div>
+  </section>
+
+  <section id="status" aria-labelledby="status-title">
+    <h2 id="status-title">Status</h2>
+    <dl id="readings" class="readings"></dl>
+    <details id="devices-box" hidden>
+      <summary>Radio receiver devices</summary>
+      <ul id="devices"></ul>
+    </details>
+    <p><a id="station-link" href="#" hidden>View this station on Open Waters</a></p>
+    <p><a id="map-link" href="#" hidden>Open the live receiver map</a></p>
+  </section>
+
+  <section id="reset" class="danger" hidden aria-labelledby="reset-title">
+    <h2 id="reset-title">Start over</h2>
+    <p>Use this to move the receiver to a new Wi-Fi network.</p>
+    <button type="button" id="reset-open" class="danger-btn" aria-expanded="false" aria-controls="reset-confirm">Start over</button>
+    <div id="reset-confirm" hidden>
+      <p>The receiver forgets its saved Wi-Fi networks and brings up <strong id="reset-ap">its setup network</strong>. It goes offline until Wi-Fi is set up again. Wired connections and remote access for Open Waters support stay as they are, and so does the station unless you check the box below.</p>
+      <label class="check"><input id="reset-identity" type="checkbox"> Also create a new station identity</label>
+      <p class="muted small">The receiver then appears on Open Waters as a new station, and its history stays with the old one.</p>
+      <div class="row">
+        <button type="button" id="reset-go" class="danger-btn">Forget Wi-Fi and start over</button>
+        <button type="button" id="reset-cancel">Cancel</button>
+      </div>
+    </div>
+    <p id="reset-result" role="status" aria-live="polite"></p>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

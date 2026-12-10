@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for journalctl: the agent's last log line.
+echo "openwaters-agent: started AIS-catcher"

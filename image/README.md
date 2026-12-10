@@ -35,11 +35,13 @@ The machine needs passwordless sudo (the OrbStack default), network access for t
 ## What the image contains
 
 - Raspberry Pi OS Trixie packages from the Debian and Raspberry Pi archives, with the v8 kernel (Pi 4) and the 2712 kernel (Pi 5). Pi 5 firmware boots `kernel_2712.img` when present, and the root filesystem uses 4K ext4 blocks that both kernels mount.
-- NetworkManager with wpa_supplicant, avahi-daemon, systemd-timesyncd, OpenSSH (public key login only), Docker Engine from Docker's apt repository, Tailscale from Tailscale's apt repository (installed, not logged in), unattended-upgrades, curl, jq, openssl and usbutils.
+- NetworkManager with wpa_supplicant, avahi-daemon, systemd-timesyncd, OpenSSH (public key login only), Docker Engine from Docker's apt repository, Tailscale from Tailscale's apt repository (installed, not logged in), unattended-upgrades, curl, jq, openssl, usbutils, python3 and dnsmasq-base.
+- [wifi-connect](https://github.com/balena-os/wifi-connect) at `/usr/local/sbin/wifi-connect`, from the release named in `layer/openwaters-receiver.yaml` and checked against its SHA-256, with its license at `/usr/share/doc/wifi-connect/LICENSE`.
+- `/etc/openwaters/version`, the image version the status page shows.
 - Hostname `openwaters` and timezone UTC. The `pi` user exists with a locked password, an empty `authorized_keys` and no sudo rights; root is locked. SSH host keys are generated on first boot. The `sudo` package stays installed because Raspberry Pi's `raspinfo` depends on it.
 - An empty `/etc/resolv.conf`, which NetworkManager fills once it has a connection.
 - `openwaters-expand-rootfs.service`, which grows the root partition and filesystem to fill the card. It runs on every boot and changes nothing once the partition and filesystem fill the card.
-- The repository's `rootfs/` directory, copied onto the root filesystem after all packages are installed. File modes and symlinks are kept, ownership becomes root, and directories that already exist in the image keep their own modes. A missing or empty `rootfs/` is skipped. After the copy, `openwaters-agent.timer` is enabled if its unit file exists.
+- The repository's `rootfs/` directory, copied onto the root filesystem after all packages are installed. File modes and symlinks are kept, ownership becomes root, and directories that already exist in the image keep their own modes. A missing or empty `rootfs/` is skipped. After the copy, the users in `sysusers.d` are created and the agent timer, status timer, status page, start over watch and setup watcher units are enabled. A unit that is missing stops the build.
 - Kernel, boot firmware, EEPROM and wireless firmware packages (`linux-image-*`, `raspi-firmware`, `rpi-eeprom`, `firmware-brcm80211`, `bluez-firmware`) held with `apt-mark hold`, so unattended-upgrades never changes them. They change only with a new image.
 
 ## Layout
@@ -47,6 +49,6 @@ The machine needs passwordless sudo (the OrbStack default), network access for t
 - `build.sh` is the entry point.
 - `config/openwaters.yaml` is the rpi-image-gen config: device and image layers, hostname, partition sizes and SSH policy.
 - `layer/openwaters-base.yaml` is the base suite, the built-in `trixie-minbase` with NetworkManager in place of systemd-networkd and iwd.
-- `layer/openwaters-receiver.yaml` adds the receiver's packages, the Tailscale repository and the services above. Its `openwaters-receiver.d/` directory holds the Tailscale apt source, the root expansion service (`customize.overlay/`), the late customize hook that copies `rootfs/`, enables units and holds packages (`hooks/late/`), and the cleanup hook that empties `/etc/resolv.conf` (`hooks/`).
+- `layer/openwaters-receiver.yaml` adds the receiver's packages, the Tailscale repository and the services above, and names the pinned wifi-connect release, which the late hook downloads and checks against its SHA-256. Its `openwaters-receiver.d/` directory holds the Tailscale apt source, the root expansion service (`customize.overlay/`), the late customize hook that copies `rootfs/`, enables units and holds packages (`hooks/late/`), and the cleanup hook that empties `/etc/resolv.conf` (`hooks/`).
 
 rpi-image-gen's own documentation is in its repository, or run `./rpi-image-gen docs` in the clone.

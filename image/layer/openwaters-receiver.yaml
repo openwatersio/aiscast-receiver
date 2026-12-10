@@ -1,8 +1,8 @@
 # METABEGIN
 # X-Env-Layer-Name: openwaters-receiver
 # X-Env-Layer-Desc: Open Waters AIS receiver: Docker, Tailscale, avahi,
-#  unattended upgrades, root filesystem expansion, the repo's
-#  rootfs overlay, and held kernel and boot firmware packages.
+#  unattended upgrades, root filesystem expansion, wifi-connect, the
+#  repo's rootfs overlay, and held kernel and boot firmware packages.
 # X-Env-Layer-Category: app
 # X-Env-Layer-Version: 1.0.0
 # X-Env-Layer-Requires: openwaters-base,docker-debian-trixie
@@ -28,12 +28,46 @@
 # X-Env-Var-card-Valid: string-or-empty
 # X-Env-Var-card-Set: y
 #
-# X-Env-Var-units: openwaters-agent.timer
+# X-Env-Var-units: openwaters-agent.timer openwaters-status.timer openwaters-web.service openwaters-start-over.path openwaters-netwatch.service
 # X-Env-Var-units-Desc: Space separated systemd units to enable after the
-#  rootfs overlay is copied. Units whose unit file is absent are skipped.
+#  rootfs overlay is copied. A unit whose file is absent stops the build.
 # X-Env-Var-units-Required: n
 # X-Env-Var-units-Valid: string-or-empty
 # X-Env-Var-units-Set: y
+#
+# X-Env-Var-version:
+# X-Env-Var-version-Desc: Image version, written to /etc/openwaters/version
+#  for the status page.
+# X-Env-Var-version-Required: n
+# X-Env-Var-version-Valid: string-or-empty
+# X-Env-Var-version-Set: y
+#
+# X-Env-Var-wifi_connect_url: https://github.com/balena-os/wifi-connect/releases/download/v4.11.91/wifi-connect-aarch64-unknown-linux-gnu.tar.gz
+# X-Env-Var-wifi_connect_url-Desc: Release archive of balena wifi-connect,
+#  which runs the Wi-Fi setup access point.
+# X-Env-Var-wifi_connect_url-Required: n
+# X-Env-Var-wifi_connect_url-Valid: string
+# X-Env-Var-wifi_connect_url-Set: y
+#
+# X-Env-Var-wifi_connect_sha256: 91bcfba711c4f38fd59e47f19912de6c00964de3b34b3212e19ba76c37b07449
+# X-Env-Var-wifi_connect_sha256-Desc: SHA-256 of that archive. The build
+#  stops when the download does not match.
+# X-Env-Var-wifi_connect_sha256-Required: n
+# X-Env-Var-wifi_connect_sha256-Valid: string
+# X-Env-Var-wifi_connect_sha256-Set: y
+#
+# X-Env-Var-wifi_connect_license_url: https://raw.githubusercontent.com/balena-os/wifi-connect/v4.11.91/LICENSE
+# X-Env-Var-wifi_connect_license_url-Desc: wifi-connect's license, which
+#  ships in the image beside the binary.
+# X-Env-Var-wifi_connect_license_url-Required: n
+# X-Env-Var-wifi_connect_license_url-Valid: string
+# X-Env-Var-wifi_connect_license_url-Set: y
+#
+# X-Env-Var-wifi_connect_license_sha256: 39445b459f86621683f9731fb6a7d070819dc379840e8ef52f62bb1c68942291
+# X-Env-Var-wifi_connect_license_sha256-Desc: SHA-256 of that license file.
+# X-Env-Var-wifi_connect_license_sha256-Required: n
+# X-Env-Var-wifi_connect_license_sha256-Valid: string
+# X-Env-Var-wifi_connect_license_sha256-Set: y
 #
 # X-Env-Var-tailscale_sources: ${DOTD}/tailscale-trixie.sources
 # X-Env-Var-tailscale_sources-Desc: Tailscale apt source template.
@@ -68,5 +102,10 @@ mmdebstrap:
     - unattended-upgrades
     - cloud-guest-utils
     - tailscale
+    # The status page's server and the page's status file.
+    - python3
+    # wifi-connect runs this binary for the setup access point's DHCP and
+    # DNS. The dnsmasq package would also start a system-wide DNS server.
+    - dnsmasq-base
   customize-hooks:
     - $BDEBSTRAP_HOOKS/enable-units "$1" avahi-daemon docker tailscaled openwaters-expand-rootfs.service

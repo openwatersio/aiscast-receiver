@@ -1,0 +1,14 @@
+[Unit]
+Description=Open Waters receiver Wi-Fi setup watcher
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/usr/local/sbin/openwaters-netwatch
+Restart=always
+RestartSec=30
+# Stopping the watcher must also take down the access point it started.
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

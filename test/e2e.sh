@@ -165,7 +165,7 @@ pass "a card key that is not Ed25519 is ignored"
 image=$(. "$REPO/rootfs/etc/openwaters/agent.conf" && echo "$AIS_CATCHER_IMAGE")
 jq '.receiver = [{input: "udp", udpserver: {server: "0.0.0.0", port: "9999"}}]' "$WORK/state/ais-catcher/config.json" >"$WORK/catcher.json"
 docker run --detach --name openwaters-e2e-catcher --add-host host.docker.internal:host-gateway \
-  -p 127.0.0.1:19999:9999/udp -v "$WORK/catcher.json:/config.json:ro" "$image" -C /config.json >/dev/null
+  -p 127.0.0.1:19999:9999/udp -p 127.0.0.1:18100:8100 -v "$WORK/catcher.json:/config.json:ro" "$image" -C /config.json >/dev/null
 station=
 for _ in $(seq 30); do
   printf '!AIVDM,1,1,,A,13aEOK?P00PD2wVMdLDRhgvL289?,0*26\r\n' | nc -u -w1 127.0.0.1 19999
@@ -175,3 +175,13 @@ for _ in $(seq 30); do
 done
 [ -n "$station" ] || { docker logs openwaters-e2e-catcher 2>&1 | tail -20; tail -20 "$WORK/server.log"; fail "station never appeared in /v1/stations"; }
 pass "AIS-catcher feeds aiscast as $station"
+
+# The status file reads these counts, and the dashboard is open to the local network.
+stats=$(curl -fs localhost:18100/api/stat.json)
+[ "$(jq -r '[.session.count, .last_minute.count] | map(type) | unique | join(",")' <<<"$stats")" = number ] || fail "AIS-catcher's statistics have no session and last minute counts: ${stats:0:200}"
+[ "$(jq -r .session.count <<<"$stats")" -ge 1 ] || fail "AIS-catcher counted no messages"
+token=$(cat "$WORK/state/station.token")
+for path in "" api/stat.json api/ships.json api/config.json api/about.json api/system.json api/log.json custom/config.js metrics; do
+  if curl -s "localhost:18100/$path" | grep -qF "$token"; then fail "AIS-catcher's web server gives out the station token at /$path"; fi
+done
+pass "AIS-catcher's web server reports message counts and not the token"

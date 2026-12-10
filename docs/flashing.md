@@ -93,20 +93,35 @@ Your computer may say that it can't read the card, or offer to format it. That i
 
 1. With the Raspberry Pi unplugged from power, push the microSD card into the slot on the underside of the board, metal contacts facing the board, until it stops.
 2. Plug the radio receiver into one of the Raspberry Pi's USB ports and connect its antenna.
-3. Connect the Raspberry Pi to your router with a network cable.
+3. If you can, connect the Raspberry Pi to your router with a network cable. Without a cable it uses Wi-Fi, which you set up in the next section.
 4. Plug in the power supply. A red light shows the board has power, and a green light flickers while it starts.
 
 ![A Raspberry Pi with the card, radio receiver, network cable and power connected](images/flashing/12-connected.png)
 
 The first start takes a few minutes longer than later ones, while the receiver downloads the rest of its software. After that it sends what it hears to Open Waters on its own, and it starts again by itself after a power cut. You don't need a screen or keyboard.
 
-To check that it's working, open the [Stations page](https://openwaters.io/ais/stations) and look for a new station.
+## Connect it to Wi-Fi
+
+Skip this section if you used a network cable.
+
+1. Wait about two minutes after plugging in the power.
+2. On a phone, open the Wi-Fi settings and join the network whose name starts with **OpenWaters-**. It has no password.
+3. A setup page opens by itself. If it doesn't, open a web browser on the phone and go to `http://192.168.42.1`.
+4. Choose your Wi-Fi network from the list, type its password, and choose the button to connect.
+
+The **OpenWaters-** network then disappears while the receiver joins your Wi-Fi. If it comes back after a minute, the password was wrong or the network was out of reach: join it again and try once more. If your network isn't in the list, move the receiver closer to your router, unplug its power and plug it back in.
+
+Once the receiver is on your network, any phone or computer on the same network can see how it's doing at `http://openwaters.local`.
+
+## Check that it's working
+
+Open the [Stations page](https://openwaters.io/ais/stations) and look for a new station.
 
 ## If something goes wrong
 
 - **Imager says the write or the check failed.** Take the card out, put it back in, and start again from step 4. If it fails twice, try another card or card reader: worn cards and cheap readers are the usual cause.
 - **The card isn't listed on the Storage step.** Check the card is pushed fully into the reader. Some full-size adapters have a small lock switch on the side, which must be in the unlocked position.
 - **You picked the wrong file.** Choose **BACK** until you reach the **OS** step, then choose **Use custom** again.
-- **The receiver doesn't appear on the Stations page after 30 minutes.** Check the network cable is connected at both ends and that the lights next to the network socket on the Raspberry Pi are on. Unplug the power, wait 10 seconds, and plug it in again.
+- **The receiver doesn't appear on the Stations page after 30 minutes.** With a network cable, check it is connected at both ends and that the lights next to the network socket on the Raspberry Pi are on. With Wi-Fi, look for the **OpenWaters-** network on your phone: if it's there, the receiver could not join your Wi-Fi, so set it up again. Then unplug the power, wait 10 seconds, and plug it in again.
 
 <!-- TODO: say how to reach Open Waters for help. -->

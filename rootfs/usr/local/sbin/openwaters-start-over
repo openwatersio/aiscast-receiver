@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Returns a receiver to Wi-Fi setup: it forgets the saved Wi-Fi networks and asks for the setup access
+# point. The station key stays unless --identity is given, so the station keeps its place on Open Waters
+# when a box moves to a new network. Wired connections and Tailscale stay as they are: Tailscale is how
+# Open Waters reaches a receiver to help with it.
+#
+#   openwaters-start-over              forget Wi-Fi
+#   openwaters-start-over --identity   also become a new station
+#   openwaters-start-over --request F  take the choice from a request file written by the status page
+set -euo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${DOCKER:=docker}"
+
+log() { echo "openwaters-start-over: $*" >&2; }
+
+if [ "$(id -u)" != 0 ]; then
+  log "must run as root"
+  exit 1
+fi
+
+identity=
+case ${1:-} in
+"") ;;
+--identity) identity=1 ;;
+--request)
+  # The status page runs unprivileged and can only leave this file, so its content is the whole of what a
+  # visitor on the local network can ask for. Anything but the one known word means Wi-Fi only. The file is
+  # taken by renaming it, so a request that arrives while this one runs is a new file and starts a new run.
+  request=${2:?--request needs a file}
+  mkdir -p "$RUN_DIR"
+  mv "$request" "$RUN_DIR/start-over.taken" 2>/dev/null || exit 0
+  [ "$(head -c 32 "$RUN_DIR/start-over.taken")" = identity ] && identity=1
+  rm -f "$RUN_DIR/start-over.taken"
+  ;;
+*)
+  echo "usage: openwaters-start-over [--identity | --request FILE]" >&2
+  exit 2
+  ;;
+esac
+
+# The agent installs connections and writes the key, token and feeder. A run in progress is stopped, and
+# the lock it takes keeps the next one out until this is done.
+systemctl stop openwaters-agent.service || true
+mkdir -p "$STATE_DIR"
+exec 8>"$STATE_DIR/.lock"
+flock --timeout 120 8 || { log "the agent is still running, try again"; exit 1; }
+
+# The setup watcher holds off while this is here, so it does not open the access point on its own between
+# the networks being forgotten and the request for it below.
+mkdir -p "$RUN_DIR"
+touch "$RUN_DIR/starting-over"
+trap 'rm -f "$RUN_DIR/starting-over"' EXIT
+
+# Ethernet connections stay: they need no setup, and removing one could cut off the person asking.
+failed=
+connections=$(nmcli -t -f UUID,TYPE connection show)
+while IFS=: read -r uuid type; do
+  if [ "$type" = 802-11-wireless ]; then
+    nmcli connection delete uuid "$uuid" >/dev/null || failed=1
+  fi
+done <<<"$connections"
+# A Wi-Fi connection the agent had set aside would come back on its next run.
+for f in "$STATE_DIR/replaced-connections"/*; do
+  [ -f "$f" ] && tr -d '\r' <"$f" | grep -Eq '^type=(wifi|802-11-wireless)$' && rm -f "$f"
+done
+rm -rf "$STATE_DIR/setup-connections"
+if [ -n "$failed" ] || nmcli -t -f TYPE connection show | grep -qx 802-11-wireless; then
+  log "could not forget every saved Wi-Fi network"
+  exit 1
+fi
+log "forgot the saved Wi-Fi networks"
+
+if [ -n "$identity" ]; then
+  # AIS-catcher's config holds the old station's token, so it goes with the key.
+  "$DOCKER" rm --force ais-catcher >/dev/null 2>&1 || true
+  rm -rf "$STATE_DIR/station.key" "$STATE_DIR/station.token" "$STATE_DIR/ais-catcher"
+  log "removed the station key, the next agent run makes a new station"
+fi
+
+flock --unlock 8
+systemctl start --no-block openwaters-agent.service || true
+if [ -n "$identity" ]; then
+  # The access point is named after the station, so it waits for the agent to make the new key.
+  for _ in $(seq "${KEY_WAIT:-30}"); do
+    [ -s "$STATE_DIR/station.key" ] && break
+    sleep 1
+  done
+fi
+# openwaters-netwatch starts the setup access point when it sees this, without waiting to find the device offline.
+mkdir -p "$RUN_DIR"
+touch "$RUN_DIR/setup-now"

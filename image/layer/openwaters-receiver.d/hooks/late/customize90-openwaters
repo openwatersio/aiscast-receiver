@@ -43,6 +43,39 @@ copy_card() {
   echo "openwaters: copied card files from $src" >&2
 }
 
+# wifi-connect is not packaged for Debian, so the release binary is pinned
+# by checksum.
+install_wifi_connect() {
+  local url=${IGconf_openwaters_wifi_connect_url:-} sum=${IGconf_openwaters_wifi_connect_sha256:-} tmp
+  if [ -z "$url" ] || [ -z "$sum" ]; then
+    echo "openwaters: no wifi-connect release configured" >&2
+    exit 1
+  fi
+  tmp=$(mktemp -d)
+  curl -fsSL --retry 3 -o "$tmp/wifi-connect.tar.gz" "$url"
+  echo "$sum  $tmp/wifi-connect.tar.gz" | sha256sum --check --quiet
+  tar -C "$tmp" -xzf "$tmp/wifi-connect.tar.gz" wifi-connect
+  install -m 755 -o 0 -g 0 "$tmp/wifi-connect" "$root/usr/local/sbin/wifi-connect"
+  # The release archive holds only the binary, and its Apache license asks for a copy of the license to
+  # go with it.
+  curl -fsSL --retry 3 -o "$tmp/LICENSE" "${IGconf_openwaters_wifi_connect_license_url:?}"
+  echo "${IGconf_openwaters_wifi_connect_license_sha256:?}  $tmp/LICENSE" | sha256sum --check --quiet
+  install -D -m 644 -o 0 -g 0 "$tmp/LICENSE" "$root/usr/share/doc/wifi-connect/LICENSE"
+  rm -rf "$tmp"
+  echo "openwaters: installed wifi-connect from $url" >&2
+}
+
+# The overlay brings sysusers.d entries after the packages that would have created their users, and the
+# first boot only creates users when /etc is marked as needing an update.
+create_users() {
+  chroot "$root" systemd-sysusers
+}
+
+write_version() {
+  install -d "$root/etc/openwaters"
+  echo "${IGconf_openwaters_version:-unknown}" >"$root/etc/openwaters/version"
+}
+
 enable_units() {
   local unit dir found
   for unit in ${IGconf_openwaters_units:-}; do
@@ -57,7 +90,11 @@ enable_units() {
       chroot "$root" systemctl enable "$unit"
       echo "openwaters: enabled $unit" >&2
     else
-      echo "openwaters: $unit not present, not enabled" >&2
+      # A unit named here and missing is a broken build: without the
+      # agent or the setup watcher the device ships unable to feed or to
+      # be set up.
+      echo "openwaters: $unit not present" >&2
+      exit 1
     fi
   done
 }
@@ -82,5 +119,8 @@ hold_boot_packages() {
 
 copy_rootfs
 copy_card
+create_users
+install_wifi_connect
+write_version
 enable_units
 hold_boot_packages

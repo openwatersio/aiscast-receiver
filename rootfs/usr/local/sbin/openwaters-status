@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Writes the file the status page reads. The page is static, so that the same files can be served by the
+# status server on the local network and by wifi-connect on the setup access point. Every reading stands on
+# its own: one that fails is reported as unknown and the rest are still written.
+set -uo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${AISCAST_URL:=https://ais.openwaters.io}"
+AISCAST_URL=${AISCAST_URL%/}
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${UI_DIR:=$RUN_DIR/ui}"
+: "${UI_SOURCE:=/usr/share/openwaters/ui}"
+: "${VERSION_FILE:=/etc/openwaters/version}"
+: "${DOCKER:=docker}"
+: "${CATCHER_STATS_URL:=http://127.0.0.1:8100/api/stat.json}"
+# Asked only when Open Waters does not answer, to tell its outage from the network's. The device already
+# talks to this host for its updates.
+: "${INTERNET_CHECK_URL:=http://deb.debian.org/}"
+
+mkdir -p "$UI_DIR/static"
+# The timer and the setup watcher both run this, and two writers must not interleave.
+exec 7>"$RUN_DIR/status.lock"
+flock 7
+
+# /run is empty after every boot, so the page's files are put back when missing or changed. Each is renamed
+# into place, because the page may be read at any moment.
+(cd "$UI_SOURCE" && find . -type f) | while read -r f; do
+  if ! cmp -s "$UI_SOURCE/$f" "$UI_DIR/$f"; then
+    mkdir -p "$(dirname "$UI_DIR/$f")"
+    cp "$UI_SOURCE/$f" "$UI_DIR/$f.new" && mv "$UI_DIR/$f.new" "$UI_DIR/$f"
+  fi
+done
+
+reachable() {
+  curl --silent --output /dev/null --max-time 8 "$@"
+}
+
+station=
+short_id=
+if pub=$(openssl pkey -in "$STATE_DIR/station.key" -pubout -outform DER 2>/dev/null | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=\n') && [ -n "$pub" ]; then
+  station=ed25519:$pub
+  short_id=$(openssl pkey -in "$STATE_DIR/station.key" -pubout -outform DER 2>/dev/null | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F)
+fi
+
+mode=offline
+name=
+address=
+if [ -e "$RUN_DIR/setup" ]; then
+  mode=setup
+  name=OpenWaters-${short_id:-SETUP}
+else
+  # Ethernet is listed first when both are up, because it is the connection NetworkManager routes over.
+  # The connection's name comes last because it may hold a colon, which nmcli escapes.
+  while IFS=: read -r type state device connection; do
+    case $state in connected*) ;; *) continue ;; esac
+    case $type in
+    ethernet | wifi)
+      mode=$type
+      name=${connection//\\:/:}
+      name=${name//\\\\/\\}
+      address=$(nmcli -g IP4.ADDRESS device show "$device" 2>/dev/null | head -n 1 | cut -d/ -f1)
+      [ "$type" = ethernet ] && break
+      ;;
+    esac
+  done < <(nmcli -t -f TYPE,STATE,DEVICE,CONNECTION device 2>/dev/null | sort)
+fi
+
+open_waters=false
+internet=false
+if [ "$mode" != setup ] && [ "$mode" != offline ]; then
+  # Open Waters answers its health check with an error status when it is not taking data.
+  if reachable --fail "$AISCAST_URL/health"; then
+    open_waters=true
+    internet=true
+  elif reachable "$INTERNET_CHECK_URL"; then
+    internet=true
+  fi
+fi
+
+catcher=$("$DOCKER" inspect --format '{{.State.Status}}' ais-catcher 2>/dev/null)
+case $catcher in
+running | restarting) ;;
+*) catcher=missing ;;
+esac
+stats=$(curl --silent --max-time 5 "$CATCHER_STATS_URL" 2>/dev/null)
+jq -e . >/dev/null 2>&1 <<<"$stats" || stats=null
+
+# AIS-catcher exits when it finds no radio and Docker restarts it, so a container that stays up has one.
+case $catcher in
+running) detected=true ;;
+restarting) detected=false ;;
+*) detected=null ;;
+esac
+devices=$(lsusb 2>/dev/null | grep -vi ' hub' | sed -E 's/^Bus [0-9]+ Device [0-9]+: ID //' | jq -R . | jq -cs .)
+
+tailscale=$(tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)
+
+# The agent is a oneshot that a timer starts. Its last result says nothing before the first run has ended
+# or while a run is going, and then the reading is unknown.
+agent_ok=null
+agent_state=$(systemctl show openwaters-agent.service --property ActiveState,Result,ExecMainExitTimestampMonotonic 2>/dev/null)
+if ! grep -qx 'ActiveState=activating' <<<"$agent_state" && ! grep -qx 'ExecMainExitTimestampMonotonic=0' <<<"$agent_state" && [ -n "$agent_state" ]; then
+  if grep -qx 'Result=success' <<<"$agent_state"; then agent_ok=true; else agent_ok=false; fi
+fi
+agent_message=$(journalctl --unit openwaters-agent.service --lines 1 --output cat 2>/dev/null | sed 's/^openwaters-agent: //')
+
+jq -n \
+  --arg updated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg version "$(cat "$VERSION_FILE" 2>/dev/null)" \
+  --arg short_id "$short_id" --arg station "$station" \
+  --arg mode "$mode" --arg name "$name" --arg address "$address" \
+  --argjson internet "$internet" --argjson open_waters "$open_waters" \
+  --argjson detected "$detected" --argjson devices "${devices:-[]}" \
+  --arg catcher "$catcher" --argjson stats "$stats" \
+  --arg tailscale "$tailscale" \
+  --argjson agent_ok "$agent_ok" --arg agent_message "$agent_message" '
+  def blank: if . == "" then null else . end;
+  {
+    updated: $updated,
+    version: ($version | blank),
+    short_id: ($short_id | blank),
+    station: ($station | blank),
+    network: {mode: $mode, name: ($name | blank), address: ($address | blank)},
+    internet: $internet,
+    open_waters: $open_waters,
+    receiver: {detected: $detected, devices: $devices},
+    ais_catcher: {
+      state: $catcher,
+      messages: ($stats | .session.count? // null),
+      messages_last_minute: ($stats | .last_minute.count? // null)
+    },
+    tailscale: ($tailscale | blank),
+    agent: {ok: $agent_ok, message: ($agent_message | blank)}
+  }' >"$UI_DIR/static/status.json.new" && chmod 644 "$UI_DIR/static/status.json.new" &&
+  mv "$UI_DIR/static/status.json.new" "$UI_DIR/static/status.json"
