@@ -36,6 +36,10 @@ copy_card() {
   # failed copy fail the build, which "\;" would not.
   find "$src" -maxdepth 1 -type f ! -name '.*' \( -name '*.nmconnection' -o -name station.key \) \
     -exec cp -t "$root/boot/firmware/openwaters/" {} +
+  if [ -z "$(ls -A "$root/boot/firmware/openwaters")" ]; then
+    echo "openwaters: no card files were copied from $src" >&2
+    exit 1
+  fi
   echo "openwaters: copied card files from $src" >&2
 }
 

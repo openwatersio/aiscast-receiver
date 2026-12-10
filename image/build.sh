@@ -15,7 +15,7 @@
 #                              (*.nmconnection, station.key) to put in the
 #                              openwaters folder on the boot partition, as
 #                              if copied onto a flashed card. The output
-#                              file name gets -card-<directory name>, and
+#                              file name gets -card-<directory name>-<hash>, and
 #                              the file is readable only by its owner,
 #                              because the image holds that card's secrets.
 #   OPENWATERS_OUT_DIR         Output directory
@@ -83,12 +83,14 @@ if [ -n "$card_dir" ]; then
     echo "build.sh: OPENWATERS_CARD_DIR is not a directory" >&2
     exit 1
   fi
-  card_dir=$(cd "$card_dir" && pwd)
+  # The physical path, because the copy inside the build does not follow a
+  # directory that is a symbolic link.
+  card_dir=$(cd "$card_dir" && pwd -P)
   # Only these names are read on the device, so anything else is a mistake,
   # such as a hidden extension or a file in a subfolder.
   card_files=0
   for f in "$card_dir"/* "$card_dir"/.[!.]*; do
-    [ -e "$f" ] || continue
+    [ -e "$f" ] || [ -L "$f" ] || continue
     case $(basename "$f") in
     .DS_Store) ;;
     .*)
@@ -200,8 +202,9 @@ fi
 if [ -n "$card_dir" ]; then
   echo "build.sh: putting the files in $card_dir on the card" >&2
   overrides+=("IGconf_openwaters_card=$card_dir")
-  # Named after the directory, so images for two cards never share a name.
-  suffix=$suffix-card-$(basename "$card_dir" | tr -c 'A-Za-z0-9._\n-' '_')
+  # Named after the directory, with a hash of its full path so that two
+  # cards kept in directories of the same name never share an image name.
+  suffix=$suffix-card-$(basename "$card_dir" | tr -c 'A-Za-z0-9._\n-' '_')-$(printf %s "$card_dir" | sha256sum | cut -c1-6)
 fi
 
 # The work tree persists between builds because it holds the host tools
@@ -225,10 +228,13 @@ fi
 name=openwaters-receiver-$version$suffix.img.xz
 
 mkdir -p "$OUT_DIR"
-xz -T4 -6 -c "$img" > "$OUT_DIR/$name.partial"
-# An image with card files holds a Wi-Fi password or a station key.
+rm -f "$OUT_DIR/$name.partial"
+# An image with card files holds a Wi-Fi password or a station key, so it is
+# never readable by others, even while it is being written.
 if [ -n "$card_dir" ]; then
-  chmod 600 "$OUT_DIR/$name.partial"
+  (umask 077 && xz -T4 -6 -c "$img" > "$OUT_DIR/$name.partial")
+else
+  xz -T4 -6 -c "$img" > "$OUT_DIR/$name.partial"
 fi
 mv "$OUT_DIR/$name.partial" "$OUT_DIR/$name"
 (cd "$OUT_DIR" && sha256sum "$name" > "$name.sha256")

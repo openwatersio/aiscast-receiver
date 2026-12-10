@@ -35,25 +35,41 @@ remove_from_card() {
 # NetworkManager has accepted the file, so a file with a mistake in it stays where its author can fix it, and
 # a load that fails because NetworkManager is not up yet is tried again on the next run. NetworkManager
 # ignores a connection file unless root owns it and nobody else can read it.
+#
+# A connection the file replaces may be the device's only way online, so it is kept until the new one is
+# accepted. The copy lives outside NetworkManager's directory, where every file is loaded as a connection
+# whatever its name.
 import_card_connection() {
-  local card=$1 name dest
+  local card=$1 name dest backup output
   name=$(basename "$card")
   dest=$NM_CONNECTIONS_DIR/$name
-  rm -f "$dest.replaced"
-  if [ -e "$dest" ]; then
-    cp -p "$dest" "$dest.replaced" || return 1
+  backup=$STATE_DIR/replaced-connections/$name
+  mkdir -p "$STATE_DIR/replaced-connections" || return 1
+  # A copy still here was left by a run that stopped partway, and is the connection that was working.
+  if [ -e "$backup" ]; then
+    mv "$backup" "$dest" || return 1
   fi
-  if install -m 600 -o root -g root "$card" "$dest" && nmcli connection load "$dest"; then
-    rm -f "$dest.replaced"
-    sync "$dest" "$NM_CONNECTIONS_DIR"
-    remove_from_card "$card"
-    log "installed the network connection $name from the card"
+  if [ -e "$dest" ]; then
+    cp -p "$dest" "$backup" || return 1
+  fi
+  # nmcli exits 0 for a file NetworkManager refuses and says so only in its output.
+  if install -m 600 -o root -g root "$card" "$dest" &&
+    output=$(LC_ALL=C nmcli connection load "$dest" 2>&1) &&
+    [[ $output != *"Could not load"* ]] &&
+    sync "$dest" "$NM_CONNECTIONS_DIR"; then
+    rm -f "$backup"
+    if remove_from_card "$card"; then
+      log "installed the network connection $name from the card"
+    else
+      log "installed the network connection $name, but could not delete it from the card"
+    fi
     return 0
   fi
-  # A connection this file replaced may be the device's only way online, so it comes back.
-  if [ -e "$dest.replaced" ]; then
-    mv "$dest.replaced" "$dest"
-    nmcli connection load "$dest" || true
+  if [ -e "$backup" ]; then
+    mv "$backup" "$dest"
+    nmcli connection load "$dest" >/dev/null 2>&1 || true
+  else
+    rm -f "$dest"
   fi
   log "NetworkManager did not accept $name from the card, leaving it there to try again"
   return 1

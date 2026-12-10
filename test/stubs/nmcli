@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Stands in for nmcli: records each call, and refuses to load a connection file that contains "broken".
+# Stands in for nmcli: records each call. Like NetworkManager 1.52, it refuses a connection file with no
+# [wifi] ssid by printing "Could not load file" and still exiting 0.
 echo "$*" >>"$STUB_DIR/nmcli.calls"
-if [ "$1 $2" = "connection load" ] && grep -q broken "$3"; then
-  exit 1
+if [ "$1 $2" = "connection load" ] && ! grep -q '^ssid=' "$3"; then
+  echo "Could not load file '$3'"
 fi

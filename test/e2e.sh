@@ -114,7 +114,7 @@ sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/
 [ "$sub" = "ed25519:$pub" ] || fail "no new token for a key that already signed a request"
 pass "a key that has a token can mint another"
 
-printf '[connection]\nid=Harbor\ntype=wifi\n' >"$WORK/card/harbor.nmconnection"
+printf '[connection]\nid=Harbor\ntype=wifi\n\n[wifi]\nssid=Harbor\n' >"$WORK/card/harbor.nmconnection"
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a connection file on the card failed"; }
 [ ! -e "$WORK/card/harbor.nmconnection" ] || fail "connection file left on the card"
 [ "$(in_state stat -c '%a %U' /state/nm/harbor.nmconnection)" = "600 root" ] || fail "connection file not installed for root only"
@@ -128,6 +128,7 @@ printf 'broken\n' >"$WORK/card/other.nmconnection"
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "a connection file NetworkManager refused stopped the run"; }
 [ -e "$WORK/card/harbor.nmconnection" ] && [ -e "$WORK/card/other.nmconnection" ] || fail "a refused connection file was taken off the card"
 in_state grep -q Harbor /state/nm/harbor.nmconnection || fail "a refused connection file replaced a working one"
+[ "$(in_state ls /state/nm)" = harbor.nmconnection ] || fail "a refused connection file or a backup was left for NetworkManager to load"
 rm "$WORK/card/harbor.nmconnection" "$WORK/card/other.nmconnection"
 pass "a connection file NetworkManager refuses stays on the card and replaces nothing"
 
