@@ -357,6 +357,10 @@
     var name = currentWifi();
     var p = $("wifi-now");
     p.textContent = "";
+    // The list marks the network the receiver is on, so the sentence is for when the list cannot.
+    var listed = !!name && Array.isArray(wifiList) && wifiList.some(function (n) { return n.ssid === name; });
+    p.hidden = listed;
+    if (listed) return;
     if (mode === "wifi" && name) {
       p.appendChild(document.createTextNode("The receiver is on the Wi-Fi network "));
       p.appendChild(el("strong", name));
@@ -376,6 +380,7 @@
 
   // Leaves the list alone while the host is typing a password, and draws it when they go back.
   function renderWifiList() {
+    renderWifiNow();
     if ($("wifi-pick").hidden || wifiList === undefined) return;
     var current = currentWifi();
     var msg = $("wifi-msg");

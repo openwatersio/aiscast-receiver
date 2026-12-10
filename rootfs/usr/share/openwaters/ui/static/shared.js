@@ -109,25 +109,22 @@
       var btn = el("button");
       btn.type = "button";
       btn.setAttribute("data-ssid", n.ssid);
-      var name = el("span", null, "name");
+      btn.appendChild(el("span", n.ssid, "name"));
+      // The icons say what the row is at a glance, and the hidden words say it to a screen reader. Static icon markup only; no data is ever interpolated into it.
+      var marks = el("span", null, "marks");
       if (current && n.ssid === current) {
         var check = el("span", null, "now");
-        // Static icon markup only; no data is ever interpolated into it. The words are for screen readers.
         check.innerHTML = '<svg width="1em" height="1em" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M13.78 3.97a.75.75 0 0 1 0 1.06l-7 7a.75.75 0 0 1-1.06 0l-3.5-3.5a.75.75 0 1 1 1.06-1.06L6.25 10.44l6.47-6.47a.75.75 0 0 1 1.06 0z"/></svg>';
-        check.appendChild(el("span", "Connected now: ", "sr-only"));
-        name.appendChild(check);
+        check.appendChild(el("span", "Connected now", "sr-only"));
+        marks.appendChild(check);
       }
-      name.appendChild(document.createTextNode(n.ssid));
-      btn.appendChild(name);
       if (n.security !== "none") {
         var lock = el("span", null, "lock");
-        // Static icon markup only; no data is ever interpolated into it.
         lock.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 1a3.5 3.5 0 0 0-3.5 3.5V6H4a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-.5V4.5A3.5 3.5 0 0 0 8 1zm-2 3.5a2 2 0 1 1 4 0V6H6z"/></svg>';
-        lock.appendChild(document.createTextNode(n.security === "enterprise" ? "Work or school" : "Password"));
-        btn.appendChild(lock);
-      } else {
-        btn.appendChild(el("span", "Open", "lock"));
+        lock.appendChild(el("span", n.security === "enterprise" ? "Needs a username and password" : "Needs a password", "sr-only"));
+        marks.appendChild(lock);
       }
+      btn.appendChild(marks);
       btn.addEventListener("click", function () { onChoose(n.ssid, n.security); });
       var li = el("li");
       li.appendChild(btn);
