@@ -20,3 +20,8 @@ layer:
 # authorized_keys stays empty unless build.sh is given a development key.
 ssh:
   pubkey_only: y
+
+# A receiver's logs are read alongside the server's, which are in UTC, and the
+# device has no user whose local time matters.
+locale:
+  timezone: Etc/UTC
