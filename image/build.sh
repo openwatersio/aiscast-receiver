@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Builds the Open Waters receiver image with rpi-image-gen.
+#
+# On macOS this re-runs itself inside the OrbStack machine, because
+# rpi-image-gen supports only Debian Bookworm/Trixie arm64 hosts. The machine
+# mounts the Mac filesystem at the same paths, so the repo and the output
+# directory are reachable from both sides.
+#
+# Environment:
+#   OPENWATERS_DEV_SSH_PUBKEY  Development only. A public key file, or the key
+#                              itself, installed for user "pi" with
+#                              passwordless sudo. The output file name gets a
+#                              -dev suffix.
+#   OPENWATERS_OUT_DIR         Output directory
+#                              (default /Volumes/Work/aiscast-receiver-build/out)
+#   OPENWATERS_BUILD_MACHINE   OrbStack machine name (default receiver-build)
+set -euo pipefail
+
+# rpi-image-gen changes often; builds use this exact commit.
+RPI_IMAGE_GEN_REPO=https://github.com/raspberrypi/rpi-image-gen.git
+RPI_IMAGE_GEN_COMMIT=42fffb0a430a182052f0a5a56bdba02f5d0d6b88
+
+MACHINE=${OPENWATERS_BUILD_MACHINE:-receiver-build}
+OUT_DIR=${OPENWATERS_OUT_DIR:-/Volumes/Work/aiscast-receiver-build/out}
+
+IMAGE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+REPO_DIR=$(dirname "$IMAGE_DIR")
+
+if [ "$(uname -s)" = Darwin ]; then
+  orb=$(command -v orb || echo /opt/homebrew/bin/orb)
+  # A key given as a path is resolved here, since a relative path means
+  # nothing once the working directory changes inside the machine.
+  dev_key=${OPENWATERS_DEV_SSH_PUBKEY:-}
+  if [ -n "$dev_key" ] && [ -f "$dev_key" ]; then
+    dev_key=$(cat "$dev_key")
+  fi
+  exec "$orb" -m "$MACHINE" env \
+    OPENWATERS_DEV_SSH_PUBKEY="$dev_key" \
+    OPENWATERS_OUT_DIR="$OUT_DIR" \
+    bash "$IMAGE_DIR/build.sh" "$@"
+fi
+
+if [ "$(uname -m)" != aarch64 ] || ! grep -qE '^VERSION_CODENAME=(bookworm|trixie)$' /etc/os-release; then
+  echo "build.sh: needs a Debian Bookworm or Trixie arm64 host (or macOS with OrbStack)" >&2
+  exit 1
+fi
+
+# rpi-image-gen looks for mkfs tools on PATH, and a non-login shell started
+# by orb leaves the sbin directories off it.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Kept on the machine's own disk: rpi-image-gen builds the rootfs inside a
+# user namespace, which needs a native Linux filesystem rather than the
+# shared Mac mount. Not under $HOME, because apt inside the build needs
+# every directory above its key directory to be world-searchable.
+STATE_DIR=${OPENWATERS_STATE_DIR:-/srv/openwaters-build}
+RIG_DIR=$STATE_DIR/rpi-image-gen
+WORK_DIR=$STATE_DIR/work
+
+if [ ! -d "$STATE_DIR" ]; then
+  sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "$STATE_DIR"
+fi
+
+# The rootless podman namespace rpi-image-gen builds in maps package file
+# owners (root, shadow, ...) through the user's subordinate ID range.
+# OrbStack creates its default user without one.
+if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /etc/subgid 2>/dev/null; then
+  sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
+  podman system migrate
+fi
+
+if [ ! -d "$RIG_DIR/.git" ]; then
+  git clone --quiet "$RPI_IMAGE_GEN_REPO" "$RIG_DIR"
+fi
+if ! git -C "$RIG_DIR" cat-file -e "$RPI_IMAGE_GEN_COMMIT^{commit}" 2>/dev/null; then
+  git -C "$RIG_DIR" fetch --quiet origin
+fi
+git -C "$RIG_DIR" -c advice.detachedHead=false checkout --quiet "$RPI_IMAGE_GEN_COMMIT"
+
+# Host dependencies follow the pinned commit's install_deps.sh, so rerun it
+# whenever the pin moves.
+deps_stamp=$STATE_DIR/.deps-$RPI_IMAGE_GEN_COMMIT
+if [ ! -e "$deps_stamp" ]; then
+  (cd "$RIG_DIR" && sudo DEBIAN_FRONTEND=noninteractive ./install_deps.sh)
+  touch "$deps_stamp"
+fi
+
+overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs")
+suffix=
+if [ -n "${OPENWATERS_DEV_SSH_PUBKEY:-}" ]; then
+  echo "build.sh: development build, installing an SSH key for user pi" >&2
+  overrides+=(
+    "IGconf_ssh_pubkey_user1=$OPENWATERS_DEV_SSH_PUBKEY"
+    "IGconf_device_user1sudo=nopasswd"
+  )
+  suffix=-dev
+fi
+
+# The work tree persists between builds because it holds the host tools
+# rpi-image-gen compiles on first use; bdebstrap rebuilds the root
+# filesystem from scratch on every run.
+mkdir -p "$WORK_DIR"
+
+(cd "$RIG_DIR" && ./rpi-image-gen build \
+  -S "$IMAGE_DIR" \
+  -c openwaters.yaml \
+  -B "$WORK_DIR" \
+  -- "${overrides[@]}")
+
+# shellcheck disable=SC2012
+img=$(ls -t "$WORK_DIR"/image-openwaters-receiver-*/openwaters-receiver.img 2>/dev/null | head -n 1)
+if [ -z "$img" ]; then
+  echo "build.sh: no image found under $WORK_DIR" >&2
+  exit 1
+fi
+
+version=$(date -u +%Y%m%d)
+if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
+  version=$version-$rev
+fi
+name=openwaters-receiver-$version$suffix.img.xz
+
+mkdir -p "$OUT_DIR"
+xz -T4 -6 -c "$img" > "$OUT_DIR/$name.partial"
+mv "$OUT_DIR/$name.partial" "$OUT_DIR/$name"
+(cd "$OUT_DIR" && sha256sum "$name" > "$name.sha256")
+
+echo "build.sh: wrote $OUT_DIR/$name"

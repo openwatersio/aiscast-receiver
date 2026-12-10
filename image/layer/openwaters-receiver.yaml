@@ -1,0 +1,64 @@
+# METABEGIN
+# X-Env-Layer-Name: openwaters-receiver
+# X-Env-Layer-Desc: Open Waters AIS receiver: Docker, Tailscale, avahi,
+#  unattended upgrades, first boot root filesystem expansion, the repo's
+#  rootfs overlay, and held kernel and boot firmware packages.
+# X-Env-Layer-Category: app
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: openwaters-base,docker-debian-trixie
+#
+# X-Env-VarRequires: IGconf_sys_apt_keydir
+# X-Env-VarRequires-Valid: string
+#
+# X-Env-VarPrefix: openwaters
+#
+# X-Env-Var-rootfs:
+# X-Env-Var-rootfs-Desc: Directory copied verbatim onto the root filesystem
+#  after all packages are installed. Modes are kept and ownership becomes
+#  root. A missing or empty directory is skipped.
+# X-Env-Var-rootfs-Required: n
+# X-Env-Var-rootfs-Valid: string-or-empty
+# X-Env-Var-rootfs-Set: y
+#
+# X-Env-Var-units: openwaters-agent.timer
+# X-Env-Var-units-Desc: Space separated systemd units to enable after the
+#  rootfs overlay is copied. Units whose unit file is absent are skipped.
+# X-Env-Var-units-Required: n
+# X-Env-Var-units-Valid: string-or-empty
+# X-Env-Var-units-Set: y
+#
+# X-Env-Var-tailscale_sources: ${DOTD}/tailscale-trixie.sources
+# X-Env-Var-tailscale_sources-Desc: Tailscale apt source template.
+# X-Env-Var-tailscale_sources-Required: n
+# X-Env-Var-tailscale_sources-Valid: string
+# X-Env-Var-tailscale_sources-Set: y
+# METAEND
+---
+mmdebstrap:
+  architectures:
+    - arm64
+  mirrors:
+    - ${IGconf_openwaters_tailscale_sources}
+  setup-hooks:
+    # apt reads the key from the build's TrustedParts while bootstrapping;
+    # the copy in the image is what the cleanup10-deb822-signedby hook
+    # points the installed source at.
+    - mkdir -p $1/usr/share/keyrings
+    - curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg -o $1/usr/share/keyrings/tailscale-archive-keyring.gpg
+    - chmod a+r $1/usr/share/keyrings/tailscale-archive-keyring.gpg
+    - cp -p $1/usr/share/keyrings/tailscale-archive-keyring.gpg $IGconf_sys_apt_keydir
+  packages:
+    # Pi 5 firmware boots kernel_2712.img when present and falls back to
+    # kernel8.img, so shipping both kernels on a 4K-block root filesystem
+    # gives one image for Pi 4 and Pi 5, as Raspberry Pi OS does.
+    - linux-image-rpi-2712
+    - avahi-daemon
+    - curl
+    - jq
+    - openssl
+    - usbutils
+    - unattended-upgrades
+    - cloud-guest-utils
+    - tailscale
+  customize-hooks:
+    - $BDEBSTRAP_HOOKS/enable-units "$1" avahi-daemon docker tailscaled openwaters-expand-rootfs.service

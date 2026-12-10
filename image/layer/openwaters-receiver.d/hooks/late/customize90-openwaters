@@ -1,0 +1,68 @@
+#!/bin/bash
+# Runs as a late customize hook so the rootfs overlay lands after every
+# package, layer overlay and built-in hook, and can override any of them.
+set -euo pipefail
+
+root=$1
+
+copy_rootfs() {
+  local src=${IGconf_openwaters_rootfs:-}
+
+  if [ -z "$src" ] || [ ! -d "$src" ]; then
+    echo "openwaters: no rootfs overlay at '${src}', skipping" >&2
+    return
+  fi
+  if [ -z "$(find "$src" -mindepth 1 -not -name .gitkeep -print -quit)" ]; then
+    echo "openwaters: rootfs overlay $src is empty, skipping" >&2
+    return
+  fi
+
+  # tar keeps modes and symlinks exactly. Ownership is forced to root because
+  # the checkout's owner means nothing on the device.
+  # --keep-directory-symlink stops a directory in the overlay from replacing
+  # Debian's merged-/usr symlinks (/lib, /bin, /sbin).
+  tar -C "$src" --exclude=./.gitkeep --owner=0 --group=0 --numeric-owner -cf - . \
+    | tar -C "$root" --keep-directory-symlink --no-overwrite-dir -xpf -
+  echo "openwaters: copied rootfs overlay from $src" >&2
+}
+
+enable_units() {
+  local unit dir found
+  for unit in ${IGconf_openwaters_units:-}; do
+    found=
+    for dir in etc/systemd/system usr/lib/systemd/system lib/systemd/system; do
+      if [ -e "$root/$dir/$unit" ]; then
+        found=$dir
+        break
+      fi
+    done
+    if [ -n "$found" ]; then
+      chroot "$root" systemctl enable "$unit"
+      echo "openwaters: enabled $unit" >&2
+    else
+      echo "openwaters: $unit not present, not enabled" >&2
+    fi
+  done
+}
+
+# Kernel, boot firmware and EEPROM updates can leave a remote device
+# unbootable, so unattended-upgrades must never take them. These ship from
+# archive.raspberrypi.com and change only when a new image is rolled out.
+hold_boot_packages() {
+  local pkgs
+  # shellcheck disable=SC2016 # dpkg-query expands these fields, not the shell
+  pkgs=$(chroot "$root" dpkg-query -W -f '${db:Status-Status} ${Package}\n' \
+    | awk '$1 == "installed" { print $2 }' \
+    | grep -E '^(linux-image-|linux-headers-|linux-kbuild-|raspi-firmware$|rpi-eeprom$|firmware-brcm80211$|bluez-firmware$)' \
+    || true)
+  if [ -z "$pkgs" ]; then
+    echo "openwaters: no kernel or firmware packages found to hold" >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2086
+  chroot "$root" apt-mark hold $pkgs
+}
+
+copy_rootfs
+enable_units
+hold_boot_packages
