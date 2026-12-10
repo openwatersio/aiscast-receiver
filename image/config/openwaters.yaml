@@ -16,7 +16,8 @@ image:
   # layout's default, /dev/disk/by-slot, exists only when the firmware
   # reports booting from the SD slot or NVMe, so a card in a USB reader or
   # a Pi with older firmware stops in the initramfs with no root device.
-  devid_scheme: partuuid
+  # The value is quoted because rpi-image-gen reads it wrong unquoted.
+  devid_scheme: "partuuid"
 
 layer:
   base: openwaters-base
