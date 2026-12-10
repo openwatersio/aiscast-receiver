@@ -21,7 +21,7 @@ copy_rootfs() {
   # the checkout's owner means nothing on the device.
   # --keep-directory-symlink stops a directory in the overlay from replacing
   # Debian's merged-/usr symlinks (/lib, /bin, /sbin).
-  tar -C "$src" --exclude=./.gitkeep --owner=0 --group=0 --numeric-owner -cf - . \
+  tar -C "$src" --exclude=.gitkeep --exclude=.DS_Store --owner=0 --group=0 --numeric-owner -cf - . \
     | tar -C "$root" --keep-directory-symlink --no-overwrite-dir -xpf -
   echo "openwaters: copied rootfs overlay from $src" >&2
 }

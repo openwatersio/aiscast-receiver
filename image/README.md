@@ -8,15 +8,18 @@ This directory builds the Open Waters receiver's SD card image: Raspberry Pi OS 
 image/build.sh
 ```
 
-The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>[-<commit>].img.xz`, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
+The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>-<commit>[-dirty][-dev].img.xz`, where `-dirty` marks a build from a working tree with uncommitted changes,, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
 
 `build.sh` runs on the Mac and re-executes itself inside an OrbStack Linux machine, because rpi-image-gen supports only Debian Bookworm or Trixie arm64 build hosts. It also runs directly on such a host. Inside the machine it clones rpi-image-gen into `/srv/openwaters-build/rpi-image-gen`, checks out the commit pinned in `build.sh`, installs rpi-image-gen's host dependencies once per pinned commit, and builds in `/srv/openwaters-build/work`. The work tree lives on the machine's own disk because the build runs in a rootless podman user namespace that needs a native Linux filesystem, and it persists between builds because it holds host tools rpi-image-gen compiles on first use. On first run `build.sh` also gives the build user a subordinate UID/GID range (`/etc/subuid`, `/etc/subgid`), which OrbStack does not create and the user namespace needs.
 
 Environment variables:
 
 - `OPENWATERS_DEV_SSH_PUBKEY` installs a public key (a file path or the key text) in `/home/pi/.ssh/authorized_keys` and gives `pi` passwordless sudo, so a test device is reachable over SSH. It is for development only, and the output file name gets a `-dev` suffix. Without it the image has no password and no SSH key for any account.
-- `OPENWATERS_OUT_DIR` changes the output directory.
+- `OPENWATERS_OUT_DIR` changes the output directory. Set it when building directly on a Debian host, where the default does not exist.
 - `OPENWATERS_BUILD_MACHINE` names a different OrbStack machine (default `receiver-build`).
+- `OPENWATERS_STATE_DIR` changes where the build host keeps the rpi-image-gen clone and work tree (default `/srv/openwaters-build`).
+
+Builds that share a work tree run one at a time: a second `build.sh` waits for the first. The build stops if `rootfs/` lacks the agent or its timer, or if the development key is not a public key.
 
 ## Build host
 
@@ -34,7 +37,7 @@ The machine needs passwordless sudo (the OrbStack default), network access for t
 - NetworkManager with wpa_supplicant, avahi-daemon, systemd-timesyncd, OpenSSH (public key login only), Docker Engine from Docker's apt repository, Tailscale from Tailscale's apt repository (installed, not logged in), unattended-upgrades, curl, jq, openssl and usbutils.
 - Hostname `openwaters`. The `pi` user exists with a locked password, an empty `authorized_keys` and no sudo rights; root is locked. SSH host keys are generated on first boot. The `sudo` package stays installed because Raspberry Pi's `raspinfo` depends on it.
 - An empty `/etc/resolv.conf`, which NetworkManager fills once it has a connection.
-- `openwaters-expand-rootfs.service`, which grows the root partition and filesystem to fill the card on first boot.
+- `openwaters-expand-rootfs.service`, which grows the root partition and filesystem to fill the card. It runs on every boot and changes nothing once they fill it.
 - The repository's `rootfs/` directory, copied onto the root filesystem after all packages are installed. File modes and symlinks are kept, ownership becomes root, and directories that already exist in the image keep their own modes. A missing or empty `rootfs/` is skipped. After the copy, `openwaters-agent.timer` is enabled if its unit file exists.
 - Kernel, boot firmware, EEPROM and wireless firmware packages (`linux-image-*`, `raspi-firmware`, `rpi-eeprom`, `firmware-brcm80211`, `bluez-firmware`) held with `apt-mark hold`, so unattended-upgrades never changes them. They change only with a new image.
 

@@ -14,6 +14,9 @@
 #   OPENWATERS_OUT_DIR         Output directory
 #                              (default /Volumes/Work/aiscast-receiver-build/out)
 #   OPENWATERS_BUILD_MACHINE   OrbStack machine name (default receiver-build)
+#   OPENWATERS_STATE_DIR       Directory on the build host for the
+#                              rpi-image-gen clone and work tree
+#                              (default /srv/openwaters-build)
 set -euo pipefail
 
 # rpi-image-gen changes often; builds use this exact commit.
@@ -26,17 +29,38 @@ OUT_DIR=${OPENWATERS_OUT_DIR:-/Volumes/Work/aiscast-receiver-build/out}
 IMAGE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_DIR=$(dirname "$IMAGE_DIR")
 
-if [ "$(uname -s)" = Darwin ]; then
-  orb=$(command -v orb || echo /opt/homebrew/bin/orb)
-  # A key given as a path is resolved here, since a relative path means
-  # nothing once the working directory changes inside the machine.
-  dev_key=${OPENWATERS_DEV_SSH_PUBKEY:-}
-  if [ -n "$dev_key" ] && [ -f "$dev_key" ]; then
+# The image layer treats the overlay as optional, but an image without the
+# agent boots and never feeds, so this build refuses to make one.
+for f in usr/local/sbin/openwaters-agent etc/systemd/system/openwaters-agent.timer; do
+  if [ ! -f "$REPO_DIR/rootfs/$f" ]; then
+    echo "build.sh: rootfs/$f is missing" >&2
+    exit 1
+  fi
+done
+
+# A key given as a path is read here, before the working directory changes.
+# Anything that is not a public key stops the build: a development image
+# with passwordless sudo and no usable key helps nobody.
+dev_key=${OPENWATERS_DEV_SSH_PUBKEY:-}
+if [ -n "$dev_key" ]; then
+  if [ -f "$dev_key" ]; then
     dev_key=$(cat "$dev_key")
   fi
+  case $dev_key in
+  ssh-* | ecdsa-* | sk-*) ;;
+  *)
+    echo "build.sh: OPENWATERS_DEV_SSH_PUBKEY is neither a public key nor a file holding one" >&2
+    exit 1
+    ;;
+  esac
+fi
+
+if [ "$(uname -s)" = Darwin ]; then
+  orb=$(command -v orb || echo /opt/homebrew/bin/orb)
   exec "$orb" -m "$MACHINE" env \
     OPENWATERS_DEV_SSH_PUBKEY="$dev_key" \
     OPENWATERS_OUT_DIR="$OUT_DIR" \
+    ${OPENWATERS_STATE_DIR:+OPENWATERS_STATE_DIR="$OPENWATERS_STATE_DIR"} \
     bash "$IMAGE_DIR/build.sh" "$@"
 fi
 
@@ -61,12 +85,17 @@ if [ ! -d "$STATE_DIR" ]; then
   sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" "$STATE_DIR"
 fi
 
-# The rootless podman namespace rpi-image-gen builds in maps package file
-# owners (root, shadow, ...) through the user's subordinate ID range.
-# OrbStack creates its default user without one.
-if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /etc/subgid 2>/dev/null; then
-  sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
-  podman system migrate
+# Builds share the work tree, and the image is picked out of it after
+# rpi-image-gen finishes. One build at a time keeps a development build's
+# image, with its SSH key, from being published under a release name.
+exec 9>"$STATE_DIR/.lock"
+if ! flock --nonblock 9; then
+  echo "build.sh: waiting for another build to finish" >&2
+  flock 9
+fi
+
+if ! command -v git >/dev/null; then
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q git
 fi
 
 if [ ! -d "$RIG_DIR/.git" ]; then
@@ -85,12 +114,20 @@ if [ ! -e "$deps_stamp" ]; then
   touch "$deps_stamp"
 fi
 
+# The rootless podman namespace rpi-image-gen builds in maps package file
+# owners (root, shadow, ...) through the user's subordinate ID range.
+# OrbStack creates its default user without one.
+if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /etc/subgid 2>/dev/null; then
+  sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
+  podman system migrate
+fi
+
 overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs")
 suffix=
-if [ -n "${OPENWATERS_DEV_SSH_PUBKEY:-}" ]; then
+if [ -n "$dev_key" ]; then
   echo "build.sh: development build, installing an SSH key for user pi" >&2
   overrides+=(
-    "IGconf_ssh_pubkey_user1=$OPENWATERS_DEV_SSH_PUBKEY"
+    "IGconf_ssh_pubkey_user1=$dev_key"
     "IGconf_device_user1sudo=nopasswd"
   )
   suffix=-dev
@@ -108,7 +145,7 @@ mkdir -p "$WORK_DIR"
   -- "${overrides[@]}")
 
 # shellcheck disable=SC2012
-img=$(ls -t "$WORK_DIR"/image-openwaters-receiver-*/openwaters-receiver.img 2>/dev/null | head -n 1)
+img=$(ls -t "$WORK_DIR"/image-openwaters-receiver-*/openwaters-receiver.img 2>/dev/null | head -n 1 || true)
 if [ -z "$img" ]; then
   echo "build.sh: no image found under $WORK_DIR" >&2
   exit 1
@@ -117,6 +154,11 @@ fi
 version=$(date -u +%Y%m%d)
 if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
   version=$version-$rev
+  # rootfs/ is copied from the working tree, so the name says when the
+  # image holds more than the commit.
+  if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
+    version=$version-dirty
+  fi
 fi
 name=openwaters-receiver-$version$suffix.img.xz
 
