@@ -13,6 +13,7 @@ AISCAST_URL=${AISCAST_URL%/}
 : "${STATE_DIR:=/var/lib/openwaters}"
 : "${CARD_DIR:=/boot/firmware/openwaters}"
 : "${DOCKER:=docker}"
+: "${NM_CONNECTIONS_DIR:=/etc/NetworkManager/system-connections}"
 
 KEY=$STATE_DIR/station.key
 TOKEN=$STATE_DIR/station.token
@@ -22,6 +23,26 @@ CONTAINER=ais-catcher
 log() { echo "openwaters-agent: $*" >&2; }
 
 b64url() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+
+# A NetworkManager connection file on the card is how a device learns a Wi-Fi network before it has any way
+# online. NetworkManager ignores a connection file unless root owns it and nobody else can read it. The card
+# copy holds the password in the clear on a partition any computer can read, so it is deleted once installed.
+import_card_connections() {
+  local card name installed=
+  for card in "$CARD_DIR"/*.nmconnection; do
+    [ -f "$card" ] || continue
+    name=$(basename "$card")
+    install -m 600 -o root -g root "$card" "$NM_CONNECTIONS_DIR/.$name.new"
+    mv "$NM_CONNECTIONS_DIR/.$name.new" "$NM_CONNECTIONS_DIR/$name"
+    sync "$NM_CONNECTIONS_DIR/$name" "$NM_CONNECTIONS_DIR"
+    rm -f "$card"
+    installed=1
+    log "installed the network connection $name from the card"
+  done
+  [ -n "$installed" ] || return 0
+  # NetworkManager reads new files only when told to, then joins the network by itself.
+  nmcli connection reload || log "could not tell NetworkManager about the new connection, it loads on the next boot"
+}
 
 # A private key on the card is someone choosing this station's identity, so it replaces any key the device
 # made for itself. The token belongs to the old key and goes with it.
@@ -166,6 +187,7 @@ main() {
   fi
   mkdir -p "$STATE_DIR"
   chmod 700 "$STATE_DIR"
+  import_card_connections
   import_card_key
   ensure_key
   ensure_token

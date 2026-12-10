@@ -13,9 +13,10 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
 
 ## How a device feeds
 
-1. A PEM Ed25519 private key at `openwaters/station.key` on the card's boot partition, if there is one, becomes the station key and is deleted from the card. Otherwise the device generates an Ed25519 key. The key lives at `/var/lib/openwaters/station.key`, readable by root only.
-2. Once the clock has synced, the device signs a `POST /v1/keys` request to aiscast with that key and stores the station token it gets back. The station's ID is `ed25519:<public key>`.
-3. The device pulls the AIS-catcher image named in `agent.conf`, pinned by digest, and runs it with a config that publishes NMEA to aiscast over `wssmqtt://` with the token as the MQTT password. AIS-catcher opens the first SDR it finds.
+1. NetworkManager connection files, `*.nmconnection`, in the `openwaters` folder on the card's boot partition are installed for root only and deleted from the card. This is how a device joins a Wi-Fi network it is told about ahead of time. Without one it needs Ethernet.
+2. A PEM Ed25519 private key at `openwaters/station.key` on the card's boot partition, if there is one, becomes the station key and is deleted from the card. Otherwise the device generates an Ed25519 key. The key lives at `/var/lib/openwaters/station.key`, readable by root only.
+3. Once the clock has synced, the device signs a `POST /v1/keys` request to aiscast with that key and stores the station token it gets back. The station's ID is `ed25519:<public key>`.
+4. The device pulls the AIS-catcher image named in `agent.conf`, pinned by digest, and runs it with a config that publishes NMEA to aiscast over `wssmqtt://` with the token as the MQTT password. AIS-catcher opens the first SDR it finds.
 
 The agent runs again every two minutes. It replaces the AIS-catcher container when the image or its config changes, or when the container is neither running nor restarting, and it mints a new token when the stored one names another key.
 

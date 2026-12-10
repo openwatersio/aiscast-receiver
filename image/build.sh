@@ -11,6 +11,12 @@
 #                              itself, installed for user "pi" with
 #                              passwordless sudo. The output file name gets a
 #                              -dev suffix.
+#   OPENWATERS_CARD_DIR        A directory of card customization files
+#                              (*.nmconnection, station.key) to put in the
+#                              openwaters folder on the boot partition, as
+#                              if copied onto a flashed card. The output
+#                              file name gets a -card suffix, because the
+#                              image then holds that card's secrets.
 #   OPENWATERS_OUT_DIR         Output directory
 #                              (default /Volumes/Work/aiscast-receiver-build/out)
 #   OPENWATERS_BUILD_MACHINE   OrbStack machine name (default receiver-build)
@@ -70,12 +76,22 @@ if [ -z "$version" ]; then
   fi
 fi
 
+card_dir=${OPENWATERS_CARD_DIR:-}
+if [ -n "$card_dir" ]; then
+  if [ ! -d "$card_dir" ]; then
+    echo "build.sh: OPENWATERS_CARD_DIR is not a directory" >&2
+    exit 1
+  fi
+  card_dir=$(cd "$card_dir" && pwd)
+fi
+
 if [ "$(uname -s)" = Darwin ]; then
   orb=$(command -v orb || echo /opt/homebrew/bin/orb)
   exec "$orb" -m "$MACHINE" env \
     OPENWATERS_DEV_SSH_PUBKEY="$dev_key" \
     OPENWATERS_OUT_DIR="$OUT_DIR" \
     OPENWATERS_IMAGE_VERSION="$version" \
+    OPENWATERS_CARD_DIR="$card_dir" \
     ${OPENWATERS_STATE_DIR:+OPENWATERS_STATE_DIR="$OPENWATERS_STATE_DIR"} \
     bash "$IMAGE_DIR/build.sh" "$@"
 fi
@@ -150,6 +166,12 @@ if [ -n "$dev_key" ]; then
     "IGconf_device_user1sudo=nopasswd"
   )
   suffix=-dev
+fi
+
+if [ -n "$card_dir" ]; then
+  echo "build.sh: putting the files in $card_dir on the card" >&2
+  overrides+=("IGconf_openwaters_card=$card_dir")
+  suffix=$suffix-card
 fi
 
 # The work tree persists between builds because it holds the host tools

@@ -26,6 +26,17 @@ copy_rootfs() {
   echo "openwaters: copied rootfs overlay from $src" >&2
 }
 
+# The boot partition is built from /boot/firmware, so files placed here are
+# what the agent finds on the card at first boot.
+copy_card() {
+  local src=${IGconf_openwaters_card:-}
+  [ -n "$src" ] || return 0
+  install -d "$root/boot/firmware/openwaters"
+  find "$src" -maxdepth 1 -type f \( -name '*.nmconnection' -o -name station.key \) \
+    -exec cp {} "$root/boot/firmware/openwaters/" \;
+  echo "openwaters: copied card files from $src" >&2
+}
+
 enable_units() {
   local unit dir found
   for unit in ${IGconf_openwaters_units:-}; do
@@ -64,5 +75,6 @@ hold_boot_packages() {
 }
 
 copy_rootfs
+copy_card
 enable_units
 hold_boot_packages

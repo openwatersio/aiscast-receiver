@@ -20,6 +20,14 @@
 # X-Env-Var-rootfs-Valid: string-or-empty
 # X-Env-Var-rootfs-Set: y
 #
+# X-Env-Var-card:
+# X-Env-Var-card-Desc: Directory of card customization files copied into the
+#  openwaters folder on the boot partition, where the agent reads them on
+#  first boot. Empty for an image that every device can use.
+# X-Env-Var-card-Required: n
+# X-Env-Var-card-Valid: string-or-empty
+# X-Env-Var-card-Set: y
+#
 # X-Env-Var-units: openwaters-agent.timer
 # X-Env-Var-units-Desc: Space separated systemd units to enable after the
 #  rootfs overlay is copied. Units whose unit file is absent are skipped.

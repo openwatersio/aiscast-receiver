@@ -35,12 +35,13 @@ for _ in $(seq 50); do curl -fs "localhost:$PORT/v1/stats" >/dev/null && break; 
 curl -fs "localhost:$PORT/v1/stats" >/dev/null || { cat "$WORK/server.log"; fail "aiscast did not start"; }
 
 docker build --quiet --tag openwaters-agent-test "$REPO/test" >/dev/null
-mkdir -p "$WORK/state" "$WORK/card" "$WORK/stub"
+mkdir -p "$WORK/state/nm" "$WORK/card" "$WORK/stub"
 cat >"$WORK/agent.conf" <<CONF
 AISCAST_URL=http://host.docker.internal:$PORT
 AIS_CATCHER_IMAGE=example.invalid/ais-catcher@sha256:0
 STATE_DIR=/state
 CARD_DIR=/card
+NM_CONNECTIONS_DIR=/state/nm
 CONF
 agent() {
   docker run --rm --add-host host.docker.internal:host-gateway \
@@ -105,11 +106,22 @@ sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/
 [ "$sub" = "ed25519:$pub" ] || fail "a token for another key was kept"
 pass "a token that does not belong to the key is replaced"
 
+# aiscast refuses a signed request whose timestamp is not later than the key's last one.
+sleep 1
 in_state rm /state/station.token
 agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after losing the token failed"; }
 sub=$(cut -d. -f2 "$WORK/state/station.token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
 [ "$sub" = "ed25519:$pub" ] || fail "no new token for a key that already signed a request"
 pass "a key that has a token can mint another"
+
+printf '[connection]\nid=Harbor\ntype=wifi\n' >"$WORK/card/harbor.nmconnection"
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run with a connection file on the card failed"; }
+[ ! -e "$WORK/card/harbor.nmconnection" ] || fail "connection file left on the card"
+[ "$(in_state stat -c '%a %U' /state/nm/harbor.nmconnection)" = "600 root" ] || fail "connection file not installed for root only"
+grep -qx 'connection reload' "$WORK/stub/nmcli.calls" || fail "NetworkManager was not told to reload"
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after installing a connection failed"; }
+[ "$(grep -c reload "$WORK/stub/nmcli.calls")" = 1 ] || fail "NetworkManager reloaded with nothing new on the card"
+pass "a connection file on the card is installed for NetworkManager and removed from the card"
 
 runs_before_card=$(runs)
 openssl genpkey -algorithm ed25519 -out "$WORK/card/station.key"
