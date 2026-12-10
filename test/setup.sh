@@ -123,6 +123,7 @@ pass "an unknown or missing request never removes the station"
 
 sh 'echo identity >/run/openwaters-web/start-over; rm /stub/systemctl.calls; rm -f /run/openwaters/setup-now'
 docker exec -e KEY_WAIT=1 "$NAME" openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
+sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "start over with identity did not ask for the access point or left its marker"
 sh '[ ! -e /state/station.key ] && [ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ]' || fail "start over with identity left the station behind"
 dev grep -q '^rm --force ais-catcher' /stub/docker.calls || fail "the old station's AIS-catcher was left running"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not started again"
@@ -139,6 +140,10 @@ watch
 sh 'echo disconnected >/stub/nmcli.state'
 watch -e OFFLINE_GRACE=30
 [ "$(calls)" = 0 ] || fail "the access point started before the wait was over"
+sh 'touch /run/openwaters/starting-over'
+watch -e OFFLINE_GRACE=15
+[ "$(calls)" = 0 ] || fail "the access point started while start over was running"
+sh 'rm /run/openwaters/starting-over'
 watch -e OFFLINE_GRACE=15
 [ "$(calls)" = 1 ] || fail "the access point did not start when offline"
 dev grep -q -- "--portal-ssid OpenWaters-SETUP " /stub/wifi-connect.calls || fail "with no key the access point was named: $(dev cat /stub/wifi-connect.calls)"
@@ -161,14 +166,16 @@ sh 'echo "u1:802-11-wireless" >/stub/nmcli.connections'
 
 # wifi-connect removes a network's saved connection before it tries a new password.
 sh 'printf "[connection]\r\ntype=802-11-wireless\r\n\r\n[wifi]\r\nssid=Harbor\r\n" >/state/nm/harbor.nmconnection; printf "type=wifi\nmode=ap\nssid=OpenWaters-X\n" >/state/nm/portal.nmconnection'
-sh 'echo /state/nm/harbor.nmconnection >/stub/wifi-connect.delete'
+sh 'printf "/state/nm/harbor.nmconnection\n/state/nm/portal.nmconnection\n" >/stub/wifi-connect.delete'
 watch -e OFFLINE_GRACE=15
 dev grep -q '^ssid=Harbor' /state/nm/harbor.nmconnection || fail "a saved connection lost during setup was not put back"
 # A connection made during setup for the same network is newer than the copy.
-sh 'printf "type=wifi\nssid=Harbor\npsk=new\n" >/stub/keep; echo /state/nm/other-name.nmconnection >/stub/wifi-connect.add'
+dev test ! -e /state/nm/portal.nmconnection || fail "wifi-connect's own access point connection was put back"
+sh 'printf "type=wifi\nssid=Harbor\npsk=new\n" >/stub/keep; echo /state/nm/harbor.nmconnection >/stub/wifi-connect.add'
 watch -e OFFLINE_GRACE=15
 sh 'rm /stub/wifi-connect.add'
-[ "$(dev ls /state/nm | tr "\n" " ")" = "other-name.nmconnection portal.nmconnection " ] || fail "after setup the saved connections are: $(dev ls /state/nm)"
+dev grep -q psk=new /state/nm/harbor.nmconnection || fail "an old copy went over the connection made during setup"
+[ "$(dev ls /state/nm)" = harbor.nmconnection ] || fail "after setup the saved connections are: $(dev ls /state/nm)"
 dev test ! -e /state/setup-connections || fail "the copies of saved connections were left behind"
 sh 'rm /stub/wifi-connect.delete'
 pass "a saved connection that setup removed and did not replace is put back"
@@ -191,8 +198,10 @@ start=$(date +%s)
 watch -e OFFLINE_GRACE=15
 [ $(($(date +%s) - start)) -ge 4 ] || fail "a cable with no route out closed the access point"
 sh 'echo 60 >/stub/wifi-connect.stay; (sleep 3; echo connected >/stub/nmcli.state) >/dev/null 2>&1 &'
+before=$(calls)
 start=$(date +%s)
 watch -e OFFLINE_GRACE=15
+[ "$(calls)" = $((before + 1)) ] || fail "the access point did not start before the cable came up"
 [ $(($(date +%s) - start)) -lt 30 ] || fail "the access point stayed up after a wired connection came up"
 sh 'echo 3 >/stub/wifi-connect.stay; echo connected >/stub/nmcli.state; touch /run/openwaters/setup-now'
 before=$(calls)

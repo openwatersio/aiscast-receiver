@@ -50,6 +50,12 @@ mkdir -p "$STATE_DIR"
 exec 8>"$STATE_DIR/.lock"
 flock --timeout 120 8 || { log "the agent is still running, try again"; exit 1; }
 
+# The setup watcher holds off while this is here, so it does not open the access point on its own between
+# the networks being forgotten and the request for it below.
+mkdir -p "$RUN_DIR"
+touch "$RUN_DIR/starting-over"
+trap 'rm -f "$RUN_DIR/starting-over"' EXIT
+
 # Ethernet connections stay: they need no setup, and removing one could cut off the person asking.
 failed=
 connections=$(nmcli -t -f UUID,TYPE connection show)

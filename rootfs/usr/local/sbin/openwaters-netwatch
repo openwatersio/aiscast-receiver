@@ -86,7 +86,7 @@ restore_wifi_connections() {
     ssid=$(grep -m1 '^ssid=' "$f" | tr -d '\r')
     # Never over a file that is there: it is newer than the copy.
     if [ -n "$ssid" ] && [ ! -e "$NM_CONNECTIONS_DIR/$(basename "$f")" ] &&
-      ! cat "$NM_CONNECTIONS_DIR"/* 2>/dev/null | tr -d '\r' | grep -qxF "$ssid"; then
+      ! grep -qsxF -e "$ssid" -e "$ssid"$'\r' "$NM_CONNECTIONS_DIR"/*; then
       if install -m 600 -o root -g root "$f" "$NM_CONNECTIONS_DIR/$(basename "$f")"; then
         nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$f")" >/dev/null 2>&1
         log "put back the saved connection for ${ssid#ssid=}"
@@ -156,7 +156,10 @@ fi
 offline_for=0
 while true; do
   if saved_wifi; then grace=$OFFLINE_GRACE; else grace=$NEW_GRACE; fi
-  if [ -e "$RUN_DIR/setup-now" ] && has_wifi; then
+  # Start over is forgetting the saved networks and will ask for the access point when it is ready.
+  if [ -e "$RUN_DIR/starting-over" ]; then
+    offline_for=0
+  elif [ -e "$RUN_DIR/setup-now" ] && has_wifi; then
     run_setup asked
     offline_for=$((grace - RETRY_PAUSE))
   elif online; then

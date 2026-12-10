@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Stands in for wifi-connect: records its arguments. It exits at once, as wifi-connect does when a network
 # is joined, unless the test writes a number of seconds to stay up to $STUB_DIR/wifi-connect.stay. When the
-# test names a file in $STUB_DIR/wifi-connect.delete it removes that file, as wifi-connect removes the
+# test names a file in $STUB_DIR/wifi-connect.delete it removes each file listed there, as wifi-connect removes the
 # saved connection for a network before trying a new password, and when it names one in
 # $STUB_DIR/wifi-connect.add it copies $STUB_DIR/keep there, as a new password that works leaves a new connection.
 echo "$*" >>"$STUB_DIR/wifi-connect.calls"
-[ -f "$STUB_DIR/wifi-connect.delete" ] && rm -f "$(cat "$STUB_DIR/wifi-connect.delete")"
+[ -f "$STUB_DIR/wifi-connect.delete" ] && xargs rm -f <"$STUB_DIR/wifi-connect.delete"
 [ -f "$STUB_DIR/wifi-connect.add" ] && cp "$STUB_DIR/keep" "$(cat "$STUB_DIR/wifi-connect.add")"
 [ -f "$STUB_DIR/wifi-connect.stay" ] && sleep "$(cat "$STUB_DIR/wifi-connect.stay")"
 exit 0
