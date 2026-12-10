@@ -8,3 +8,5 @@ Type=oneshot
 # A oneshot has no start timeout by default, and a stalled image pull would block every later run.
 TimeoutStartSec=20min
 ExecStart=/usr/local/sbin/openwaters-agent
+# The status page shows what this run did without waiting for its own timer.
+ExecStopPost=-/usr/bin/systemctl start --no-block openwaters-status.service

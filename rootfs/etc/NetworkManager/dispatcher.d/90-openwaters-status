@@ -1,0 +1,6 @@
+#!/bin/sh
+# Refreshes the status page's readings when the network changes, so the page does not show the state from
+# before a connection came up until the next timer run.
+case $2 in
+up | down | connectivity-change) systemctl start --no-block openwaters-status.service ;;
+esac
