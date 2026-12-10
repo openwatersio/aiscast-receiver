@@ -41,7 +41,7 @@
 
   function apName() {
     var id = shortId();
-    return id ? "OpenWaters-" + id : "OpenWaters";
+    return "OpenWaters-" + (id || "SETUP");
   }
 
   // A new station identity changes the short ID, and the setup network's name is built from it, so the current name would be wrong.

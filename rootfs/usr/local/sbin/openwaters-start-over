@@ -60,7 +60,7 @@ while IFS=: read -r uuid type; do
 done <<<"$connections"
 # A Wi-Fi connection the agent had set aside would come back on its next run.
 for f in "$STATE_DIR/replaced-connections"/*; do
-  [ -f "$f" ] && grep -q '^type=wifi' "$f" && rm -f "$f"
+  [ -f "$f" ] && tr -d '\r' <"$f" | grep -Eq '^type=(wifi|802-11-wireless)$' && rm -f "$f"
 done
 rm -rf "$STATE_DIR/setup-connections"
 if [ -n "$failed" ] || nmcli -t -f TYPE connection show | grep -qx 802-11-wireless; then
@@ -76,9 +76,15 @@ if [ -n "$identity" ]; then
   log "removed the station key, the next agent run makes a new station"
 fi
 
+flock --unlock 8
+systemctl start --no-block openwaters-agent.service || true
+if [ -n "$identity" ]; then
+  # The access point is named after the station, so it waits for the agent to make the new key.
+  for _ in $(seq "${KEY_WAIT:-30}"); do
+    [ -s "$STATE_DIR/station.key" ] && break
+    sleep 1
+  done
+fi
 # openwaters-netwatch starts the setup access point when it sees this, without waiting to find the device offline.
 mkdir -p "$RUN_DIR"
 touch "$RUN_DIR/setup-now"
-flock --unlock 8
-# The agent makes the new key now, so the access point is named after the new station.
-systemctl start --no-block openwaters-agent.service || true

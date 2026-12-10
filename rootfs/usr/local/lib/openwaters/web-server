@@ -46,7 +46,11 @@ def own_host(host):
         return True
     stem, dot, rest = host.partition(".")
     base, dash, n = stem.rpartition("-")
-    return base == name and n.isdigit() and rest in ("", "local")
+    if stem != name and not (base == name and n.isdigit()):
+        return False
+    # Names a home router or Tailscale gives the device. A page on another
+    # site cannot point a name under these at an address of its choosing.
+    return rest in ("", "local", "lan", "home.arpa") or rest.endswith(".ts.net")
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):

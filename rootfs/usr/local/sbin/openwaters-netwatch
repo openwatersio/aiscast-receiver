@@ -69,7 +69,11 @@ keep_wifi_connections() {
   rm -rf "$STATE_DIR/setup-connections"
   mkdir -p "$STATE_DIR/setup-connections"
   for f in "$NM_CONNECTIONS_DIR"/*; do
-    [ -f "$f" ] && grep -q '^type=wifi' "$f" && cp -p "$f" "$STATE_DIR/setup-connections/"
+    # Both names NetworkManager takes for the type. An access point is wifi-connect's own, left by a run
+    # that was cut short.
+    if [ -f "$f" ] && tr -d '\r' <"$f" | grep -Eq '^type=(wifi|802-11-wireless)$' && ! grep -q '^mode=ap' "$f"; then
+      cp -p "$f" "$STATE_DIR/setup-connections/" && sync "$STATE_DIR/setup-connections/$(basename "$f")"
+    fi
   done
   sync "$STATE_DIR/setup-connections"
 }
@@ -79,8 +83,10 @@ restore_wifi_connections() {
   local f ssid
   for f in "$STATE_DIR/setup-connections"/*; do
     [ -f "$f" ] || continue
-    ssid=$(grep -m1 '^ssid=' "$f")
-    if [ -n "$ssid" ] && ! grep -qsxF "$ssid" "$NM_CONNECTIONS_DIR"/*; then
+    ssid=$(grep -m1 '^ssid=' "$f" | tr -d '\r')
+    # Never over a file that is there: it is newer than the copy.
+    if [ -n "$ssid" ] && [ ! -e "$NM_CONNECTIONS_DIR/$(basename "$f")" ] &&
+      ! cat "$NM_CONNECTIONS_DIR"/* 2>/dev/null | tr -d '\r' | grep -qxF "$ssid"; then
       if install -m 600 -o root -g root "$f" "$NM_CONNECTIONS_DIR/$(basename "$f")"; then
         nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$f")" >/dev/null 2>&1
         log "put back the saved connection for ${ssid#ssid=}"
@@ -125,8 +131,8 @@ run_setup() {
     --activity-timeout "$SETUP_WINDOW" &
   portal=$!
   while kill -0 "$portal" 2>/dev/null; do
-    # A cable plugged in during setup is the answer to having no network.
-    if [ "$why" != asked ] && wired; then
+    # A cable plugged in during setup is the answer to having no network, when it leads somewhere.
+    if [ "$why" != asked ] && wired && online; then
       log "a wired connection came up, closing the setup access point"
       stop_portal
       break
