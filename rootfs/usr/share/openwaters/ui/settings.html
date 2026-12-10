@@ -9,6 +9,10 @@
 </head>
 <body>
 <main>
+  <section id="reset-done" hidden tabindex="-1">
+    <p id="reset-done-text" role="status" aria-live="polite"></p>
+  </section>
+
   <header>
     <p class="brand">Open Waters receiver</p>
     <h1>Settings</h1>
@@ -24,13 +28,6 @@
         <label for="name">Station name</label>
         <input id="name" type="text" maxlength="64" autocomplete="off" aria-describedby="name-error">
         <p id="name-error" class="error"></p>
-      </div>
-      <div class="field">
-        <label for="wifi-country">Wi-Fi country</label>
-        <select id="wifi-country" aria-describedby="wifi-country-help">
-          <option value="">Not set</option>
-        </select>
-        <p id="wifi-country-help" class="muted small">This lets the receiver use the Wi-Fi channels your country allows.</p>
       </div>
     </section>
 
@@ -66,11 +63,11 @@
     </section>
 
     <section aria-labelledby="outputs-title">
-      <h2 id="outputs-title">Other places to send data</h2>
+      <h2 id="outputs-title">Additional destinations</h2>
       <p class="muted small">The receiver always sends to Open Waters. These are extra.</p>
       <ul id="outputs" class="outputs"></ul>
       <div class="row">
-        <button type="button" id="add-output">Add a place</button>
+        <button type="button" id="add-output">Add a destination</button>
       </div>
     </section>
 
@@ -82,7 +79,84 @@
       <p id="save-result" role="status" aria-live="polite"></p>
     </section>
   </form>
+
+  <section id="wifi" aria-labelledby="wifi-title">
+    <h2 id="wifi-title">Wi-Fi</h2>
+    <div class="field">
+      <label for="wifi-country">Country</label>
+      <select id="wifi-country" aria-describedby="wifi-country-help wifi-country-status">
+        <option value="">Choose your country</option>
+      </select>
+      <p id="wifi-country-help" class="muted small">Wi-Fi rules differ by country. Choose yours so the receiver can use the same channels as your router.</p>
+      <p id="wifi-country-status" class="outcome small" role="status" aria-live="polite"></p>
+    </div>
+    <p id="wifi-now">Checking which network the receiver is on...</p>
+
+    <div id="wifi-pick">
+      <p id="wifi-msg" class="muted" role="status" aria-live="polite"></p>
+      <ul id="wifi-networks" class="networks"></ul>
+      <p id="wifi-pick-note" class="error" role="alert" aria-live="assertive"></p>
+      <div class="row">
+        <button type="button" id="wifi-other">My network is not listed</button>
+      </div>
+    </div>
+
+    <form id="wifi-join" hidden autocomplete="off" novalidate>
+      <p class="chosen">Network: <strong id="wifi-join-name"></strong></p>
+      <div id="wifi-ssid-field" hidden class="field">
+        <label for="wifi-ssid">Network name</label>
+        <input id="wifi-ssid" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="32">
+      </div>
+      <div id="wifi-pass-field" class="field">
+        <label for="wifi-pass" id="wifi-pass-label">Password</label>
+        <input id="wifi-pass" type="password" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="new-password">
+        <label class="check"><input id="wifi-show" type="checkbox"> Show password</label>
+      </div>
+      <p id="wifi-error" class="error" role="alert" aria-live="assertive"></p>
+      <div class="row">
+        <button type="submit" class="primary" id="wifi-submit">Join network</button>
+        <button type="button" id="wifi-cancel">Back</button>
+      </div>
+    </form>
+
+    <div id="wifi-sent" hidden tabindex="-1">
+      <p>The receiver is trying to join <strong class="wifi-sent-ssid"></strong>.</p>
+      <p>If it works, the receiver is at <strong>http://openwaters.local</strong> on that network.</p>
+      <p>If it cannot join, it goes back to the network it is on now within about a minute.</p>
+      <p>If <strong class="wifi-sent-ssid"></strong> is not in range, it is saved and the receiver joins it when it is in range.</p>
+      <p id="wifi-outcome" class="outcome" role="status" aria-live="polite"></p>
+      <div class="row">
+        <button type="button" id="wifi-again">Choose another network</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="remote" aria-labelledby="remote-title">
+    <h2 id="remote-title">Remote support</h2>
+    <p id="remote-connected" hidden>Remote support is connected. Open Waters can reach this receiver to help with it.</p>
+    <div id="remote-code-box" hidden>
+      <p>Open Waters support may ask for this code so they can connect to the receiver and help. Only give it to Open Waters.</p>
+      <p id="remote-code" class="code"></p>
+    </div>
+    <p id="remote-off" class="muted">Remote support is not connected yet.</p>
+  </section>
+
+  <section id="reset" class="danger" aria-labelledby="reset-title">
+    <h2 id="reset-title">Reset</h2>
+    <p>Use this to set the receiver up again from the start as a new station, for example before you give it to someone else.</p>
+    <button type="button" id="reset-open" class="danger-btn" aria-expanded="false" aria-controls="reset-confirm">Reset</button>
+    <div id="reset-confirm" hidden>
+      <p>The receiver forgets its saved Wi-Fi networks and opens its setup network, so you can set up Wi-Fi again from your phone.</p>
+      <p>It also appears on Open Waters as a new station. Its history stays with the old station. The station name is cleared, and the other settings stay as they are.</p>
+      <div class="row">
+        <button type="button" id="reset-go" class="danger-btn">Reset the receiver</button>
+        <button type="button" id="reset-cancel">Cancel</button>
+      </div>
+    </div>
+    <p id="reset-result" class="error" role="alert" aria-live="assertive"></p>
+  </section>
 </main>
+<script src="/static/shared.js"></script>
 <script src="/static/settings.js"></script>
 </body>
 </html>

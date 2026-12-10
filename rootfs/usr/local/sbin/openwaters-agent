@@ -273,11 +273,11 @@ apply_host_settings() {
 }
 
 # Remote support is Tailscale, joined without a key. A device that has not joined asks Tailscale for a login
-# link, and the status page shows the code that link ends in. Someone at Open Waters who is given the code
+# link, and the settings page shows the code that link ends in. Someone at Open Waters who is given the code
 # opens the link signed in to the Open Waters tailnet, and the device joins it. `up` waits for that sign-in,
 # so it is given a few seconds and left: the link stays valid after it returns.
 #
-# The status page is open to the local network, so anyone there can read the code and join the device to a
+# The settings page is open to the local network, so anyone there can read the code and join the device to a
 # tailnet of their own. That must not hand them the device: Tailscale SSH stays off until the device finds
 # itself in the Open Waters tailnet, and it leaves any other.
 ensure_tailscale() {
@@ -423,7 +423,7 @@ write_catcher_config() {
       server: [{port: "8100"}],
       screen: "0"
     } as $base |
-    ($spec.receiver | if type == "array" then {receiver: .} elif type == "object" then ours | del(.mqtt) else {} end) as $receiver |
+    ($spec.receiver | if type == "array" then {receiver: map(if type == "object" then del(.mqtt) else . end)} elif type == "object" then ours | del(.mqtt) else {} end) as $receiver |
     reduce ($receiver + (($spec.outputs // {}) | ours | del(.receiver)) | to_entries[]) as $e ($base;
       if has($e.key) | not then .[$e.key] = $e.value
       elif ($e.value | type) == "array" then .[$e.key] += $e.value

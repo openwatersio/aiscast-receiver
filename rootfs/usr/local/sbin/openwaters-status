@@ -23,6 +23,8 @@ AISCAST_URL=${AISCAST_URL%/}
 mkdir -p "$UI_DIR/static"
 # The settings page reads its own file, written by the script that keeps the settings.
 openwaters-settings --publish 2>/dev/null || true
+# The networks in range, for the settings page. On the setup access point the setup watcher writes them.
+[ -e "$RUN_DIR/setup" ] || openwaters-networks 2>/dev/null || true
 # The timer and the setup watcher both run this, and two writers must not interleave.
 exec 7>"$RUN_DIR/status.lock"
 flock 7
@@ -68,6 +70,11 @@ else
       ;;
     esac
   done < <(nmcli -t -f TYPE,STATE,DEVICE,CONNECTION device 2>/dev/null | sort)
+fi
+if [ "$mode" = wifi ]; then
+  # A saved connection can be named anything. The page shows the network's own name.
+  ssid=$(nmcli --terse --escape no --fields ACTIVE,SSID device wifi list --rescan no 2>/dev/null | sed -n 's/^yes://p' | head -n 1)
+  [ -z "$ssid" ] || name=$ssid
 fi
 
 open_waters=false

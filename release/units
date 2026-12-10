@@ -6,3 +6,4 @@ openwaters-web.service
 openwaters-netwatch.service
 openwaters-start-over.path
 openwaters-settings.path
+openwaters-wifi.path

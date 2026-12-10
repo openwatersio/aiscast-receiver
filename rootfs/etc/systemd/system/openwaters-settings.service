@@ -3,4 +3,4 @@ Description=Save the Open Waters receiver settings
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/openwaters-settings --request /run/openwaters-web/settings
+ExecStart=/usr/local/sbin/openwaters-settings --requests /run/openwaters-web

@@ -95,6 +95,9 @@ button:disabled { opacity: .6; cursor: default; }
   text-align: left;
 }
 .networks .name { overflow-wrap: anywhere; min-width: 0; }
+.networks .now { color: var(--ok); margin-right: 8px; vertical-align: -0.125em; }
+.networks .now svg { width: 1.15em; height: 1.15em; vertical-align: top; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .networks .lock { color: var(--muted); font-size: .85rem; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
 
 .field { margin-bottom: 12px; }
@@ -138,6 +141,11 @@ textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace
   color: var(--muted);
 }
 .notice[data-tone="bad"] { border: 2px solid var(--bad); color: var(--bad); font-weight: 600; }
+
+.outcome[data-tone="ok"] { color: var(--ok); font-weight: 600; }
+.outcome[data-tone="bad"] { color: var(--bad); font-weight: 600; }
+#wifi-sent { margin-top: 12px; }
+#reset-done { font-size: 1.15rem; }
 
 .outputs { list-style: none; margin: 0; padding: 0; }
 .outputs li { margin: 0 0 12px; }

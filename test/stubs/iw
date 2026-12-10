@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stands in for iw: names one wireless interface, and prints the scan a test wrote to $STUB_DIR/iw.scan.
+# The scan fails when that file is missing, as it does on a radio that cannot scan as an access point.
+echo "$*" >>"$STUB_DIR/iw.calls"
+case $* in
+dev) printf 'phy#0\n\tInterface wlan0\n\t\ttype AP\n' ;;
+"dev wlan0 scan ap-force") cat "$STUB_DIR/iw.scan" 2>/dev/null || exit 240 ;;
+esac

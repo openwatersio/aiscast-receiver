@@ -1,0 +1,6 @@
+[Unit]
+Description=Save a Wi-Fi network for the Open Waters receiver
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openwaters-wifi --request /run/openwaters-web/wifi

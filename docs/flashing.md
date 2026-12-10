@@ -107,11 +107,14 @@ Skip this section if you used a network cable.
 1. Wait about two minutes after plugging in the power.
 2. On a phone, open the Wi-Fi settings and join the network whose name starts with **OpenWaters-**. It has no password.
 3. A setup page opens by itself. If it doesn't, open a web browser on the phone and go to `http://192.168.42.1`.
-4. Choose your Wi-Fi network from the list, type its password, and choose the button to connect.
+4. Under **Country**, choose the country you are in. Wi-Fi rules differ by country, and this lets the receiver use the same channels as your router.
+5. Choose your Wi-Fi network from the list, type its password, and choose **Connect**.
 
-The **OpenWaters-** network then disappears while the receiver joins your Wi-Fi. If it comes back after a minute, the password was wrong or the network was out of reach: join it again and try once more. If your network isn't in the list, move the receiver closer to your router, unplug its power and plug it back in.
+The list updates by itself while the receiver looks for networks, so if your network isn't there yet, wait a few seconds. If the page says the list was made when the setup network started, the list doesn't update: move the receiver closer to your router, unplug its power and plug it back in, and it will look again.
 
-Once the receiver is on your network, any phone or computer on the same network can see how it's doing at `http://openwaters.local`.
+The **OpenWaters-** network then disappears while the receiver joins your Wi-Fi. If it comes back after a minute, the password was wrong or the network was out of reach: join it again and try once more.
+
+Once the receiver is on your network, any phone or computer on the same network can see how it's doing at `http://openwaters.local`. Its **Settings** page, linked from there, is where you can move it to another Wi-Fi network later. If Open Waters support asks you for a code, it's under **Remote support** near the bottom of the Settings page.
 
 ## Check that it's working
 

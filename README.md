@@ -12,7 +12,9 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
   - [openwaters-netwatch](rootfs/usr/local/sbin/openwaters-netwatch): starts the Wi-Fi setup access point when the device has no network.
   - [openwaters-status](rootfs/usr/local/sbin/openwaters-status): writes the status file the status page reads, once a minute.
   - [web-server](rootfs/usr/local/lib/openwaters/web-server) and [ui/](rootfs/usr/share/openwaters/ui/): the status and settings pages and the server for them on the local network.
-  - [openwaters-start-over](rootfs/usr/local/sbin/openwaters-start-over): returns the device to Wi-Fi setup.
+  - [openwaters-wifi](rootfs/usr/local/sbin/openwaters-wifi): saves and joins a Wi-Fi network the settings page asks for.
+  - [openwaters-networks](rootfs/usr/local/sbin/openwaters-networks): writes the list of Wi-Fi networks in range that the pages show.
+  - [openwaters-start-over](rootfs/usr/local/sbin/openwaters-start-over): resets the device to Wi-Fi setup as a new station.
 - [release/](release/): what turns `rootfs/` into a release. [apply.sh](release/apply.sh) installs one, [verify](release/verify) checks a device under it, and [build.sh](release/build.sh) builds the bundle.
 - [bin/new-station](bin/new-station): makes a station key before its receiver exists.
 - [image/](image/): the rpi-image-gen configuration and build script for the SD card image. [image/README.md](image/README.md) covers the build host.
@@ -32,17 +34,17 @@ A token that aiscast stops accepting, after its issuer key changes or the statio
 
 ## Wi-Fi setup
 
-`openwaters-netwatch` watches NetworkManager. When the device has a Wi-Fi radio and has had no network for about three minutes, or about 45 seconds when no Wi-Fi network is saved, it runs [wifi-connect](https://github.com/balena-os/wifi-connect), which opens the access point `OpenWaters-<short ID>` with no password and a captive portal. The short ID is four characters from a hash of the station's public key. The portal shows the status page with a list of the networks in range; choosing one and giving its password makes the device join it. The list is made once, before the access point starts, and a hidden network cannot be joined this way. Only this page, reachable only on the access point, takes Wi-Fi settings. Anyone in range can use it: the access point has no password.
+`openwaters-netwatch` watches NetworkManager. When the device has a Wi-Fi radio and has had no network for about three minutes, or about 45 seconds when no Wi-Fi network is saved, it runs [wifi-connect](https://github.com/balena-os/wifi-connect), which opens the access point `OpenWaters-<short ID>` with no password and a captive portal. The short ID is four characters from a hash of the station's public key. The portal shows the status page with a list of the networks in range; choosing one and giving its password makes the device join it. The page shows only Wi-Fi setup while the access point is up. Its list of networks refreshes from a scan the watcher repeats, and falls back to the list wifi-connect made before the access point started when the radio cannot scan as an access point. A hidden network cannot be joined this way. The page also asks for the country, which goes to a second server on port 8080, because wifi-connect takes only a network and its password. That server answers only clients on the access point. The country is saved as the `wifi_country` setting and set on the radio at once. The page asks wifi-connect to join when the published settings show the country, or after ten seconds. Anyone in range can use the page: the access point has no password.
 
-The access point closes when the device joins a network, or when a wired connection with a route out comes up, unless start over asked for it. It also closes after five minutes when nobody has opened the page, and after 30 minutes in any case, so the device can try its saved networks again; it comes back about a minute later if they still do not work. An outage at Open Waters never starts it: only having no network does.
+The access point closes when the device joins a network, or when a wired connection with a route out comes up, unless a reset asked for it. It also closes after five minutes when nobody has opened the page, and after 30 minutes in any case, so the device can try its saved networks again; it comes back about a minute later if they still do not work. An outage at Open Waters never starts it: only having no network does.
 
 wifi-connect deletes a network's saved connection before it tries a new password for it. The watcher keeps a copy of the saved Wi-Fi connections while the access point is up and puts back any whose network ends up with no saved connection, so a mistyped password does not lose one that worked.
 
 ## Status page
 
-`http://openwaters.local` on the local network (`http://openwaters-2.local` for a second receiver on the same network) shows what the device is doing: its short ID and station, network and address, whether it reaches the internet and Open Waters, whether a radio receiver is working, how many messages AIS-catcher has heard and the version it runs. It links to the station on Open Waters, to AIS-catcher's dashboard and to the settings page. Under remote support it shows the [code Open Waters needs](#remote-support) to reach the device. `openwaters-status` writes the readings to `/run/openwaters/ui/static/status.json` once a minute, after each agent run and when the network changes, and the same static page is served by wifi-connect on the setup access point.
+`http://openwaters.local` on the local network (`http://openwaters-2.local` for a second receiver on the same network) shows what the device is doing: its short ID and station, network and address, whether it reaches the internet and Open Waters, whether a radio receiver is working, how many messages AIS-catcher has heard and the version it runs. It links to the station on Open Waters, to AIS-catcher's dashboard and to the settings page, which also holds Wi-Fi, the [code Open Waters needs](#remote-support) to reach the device, and reset. `openwaters-status` writes the readings to `/run/openwaters/ui/static/status.json` once a minute, after each agent run and when the network changes, and the same static page is served by wifi-connect on the setup access point.
 
-The server runs as an unprivileged user and serves the pages' files and two actions, start over and saving settings. It answers only requests addressed to an IP address or the device's own name, and accepts an action only with a header that a page on another site cannot send and, when the browser names the page the request came from, only from its own page. It passes each request on as a file that a root service picks up. Anyone on the local network can ask for either.
+The server runs as an unprivileged user and serves the pages' files and four actions: saving settings, saving the Wi-Fi country, saving a Wi-Fi network and reset. It answers only requests addressed to an IP address or the device's own name, and accepts an action only with a header that a page on another site cannot send and, when the browser names the page the request came from, only from its own page. It passes each request on as a file that a root service picks up. Anyone on the local network can ask for any of them.
 
 "Feeding Open Waters" on the page means AIS-catcher is running and Open Waters answers; the page does not know whether Open Waters accepts the station's token.
 
@@ -57,7 +59,7 @@ The station's settings are one file on the device, `/var/lib/openwaters/settings
 
 There are three ways to change the file, and all go through `openwaters-settings`, which keeps the known settings with values of the right kind and drops everything else:
 
-- The settings page at `http://openwaters.local/settings`. It is open to the local network, like the status page: anyone on the host's network can change the settings. It takes no Wi-Fi password. Everything in the settings can be read by anyone on that network or on the setup access point, so put no password in a receiver configuration.
+- The settings page at `http://openwaters.local/settings`. It is open to the local network, like the status page: anyone on the host's network can change the settings. Everything in the settings can be read by anyone on that network or on the setup access point, so put no password in a receiver configuration.
 - A `settings.json` in the `openwaters` folder on the card's boot partition, which the agent installs and removes from the card. This is how a kit is named and given its Wi-Fi country before it ships.
 - `sudo openwaters-settings --install FILE` at a shell.
 
@@ -67,17 +69,17 @@ To know a station's ID before its receiver exists, run `bin/new-station`. It wri
 
 ## Remote support
 
-A device runs Tailscale and is not joined to any tailnet when it ships. The image holds no Tailscale key, SSH key or password. While it has not joined, Tailscale gives the device a login link, and the status page shows the code that link ends in, without the link.
+A device runs Tailscale and is not joined to any tailnet when it ships. The image holds no Tailscale key, SSH key or password. While it has not joined, Tailscale gives the device a login link, and the settings page shows the code that link ends in, without the link.
 
 To reach a device:
 
-1. Ask the host for the code under "Remote support" on the status page.
+1. Ask the host for the code under "Remote support" at the bottom of the settings page.
 2. Open `https://login.tailscale.com/a/<code>` signed in as an admin of the Open Waters tailnet. The device joins as `openwaters-<short ID>`, and within two minutes the agent turns on Tailscale SSH and Tailscale's own updates.
 3. In the Tailscale admin console, give the machine the tag `tag:receiver` and turn off its key expiry. Tagging a machine that has already joined does not turn expiry off.
 
 The tailnet's policy lets admins use Tailscale SSH to `tag:receiver`.
 
-The status page is open to the local network, so anyone there can read the code and join the device to a tailnet of their own. That gives them nothing: Tailscale SSH is off until the agent finds the device in the tailnet named by `TAILNET` in `agent.conf`, and the agent logs the device out of any other tailnet on its next run. The one exception is a device that was joined when a release went on trial: it only turns SSH off until the release is confirmed or undone, because a release with a wrong tailnet name must not cost the device its login. The check compares the tailnet's name as Tailscale reports it.
+The settings page is open to the local network, so anyone there can read the code and join the device to a tailnet of their own. That gives them nothing: Tailscale SSH is off until the agent finds the device in the tailnet named by `TAILNET` in `agent.conf`, and the agent logs the device out of any other tailnet on its next run. The one exception is a device that was joined when a release went on trial: it only turns SSH off until the release is confirmed or undone, because a release with a wrong tailnet name must not cost the device its login. The check compares the tailnet's name as Tailscale reports it.
 
 ## Updates
 
@@ -111,16 +113,24 @@ That needs a shell with `sudo`, which a `-dev` image or remote support gives. A 
 
 The checksum guards against a damaged download. What a device trusts is GitHub over TLS and whoever can publish a release in this repository.
 
-## Start over
+## Wi-Fi from the settings page
 
-Start over makes the device forget its saved Wi-Fi networks and open the setup access point. Wired connections, the settings and remote support stay. The station key stays too, so a box moved to a new network is still the same station. A connection file still on the card is installed again by the agent's next run.
+The settings page shows the network the device is on and the networks in range, and takes another network's name and password. `openwaters-wifi` saves it as a NetworkManager connection. When the network is in range, the device joins it; if that fails, the new connection is removed and the device goes back to the network it was on, and the page says so. When the network is not in range, it stays saved and the device joins it when it is, which is how a receiver is prepared for a move. A connection saved before for the same network is replaced, and the other saved networks stay. A network that hides its name is found only while it is in range. The device keeps at most twelve saved networks. Networks that need a username are set up on the setup access point.
+
+The Wi-Fi country sits in the same section and is saved by itself when chosen.
+
+The password travels from the browser to the device over the local network without encryption, as it does on the setup access point.
+
+## Reset
+
+Reset, at the bottom of the settings page, makes the device forget its saved Wi-Fi networks, become a new station and open the setup access point. The station key, its token, the station's name and the AIS-catcher container are removed and a new key is made at once, before Wi-Fi is forgotten, so the page that asked can show the setup network's new name: it changes with the short ID. Wired connections, the other settings and remote support stay. The old station's history and name stay with the old station. A connection file still on the card is installed again by the agent's next run.
 
 ```sh
-sudo openwaters-start-over              # forget Wi-Fi
-sudo openwaters-start-over --identity   # also become a new station
+sudo openwaters-start-over --identity   # what the page asks for
+sudo openwaters-start-over              # forget Wi-Fi and keep the station
 ```
 
-With `--identity`, or the checkbox on the status page, the station key, its token, the station's name and the AIS-catcher container are removed as well, and the agent creates a new station. The other settings stay. Start over stops a running agent first and holds the lock the agent runs under. The old station's history and name stay with the old station.
+It stops a running agent first and holds the lock the agent runs under.
 
 ## Testing
 
@@ -128,6 +138,7 @@ With `--identity`, or the checkbox on the status page, the station key, its toke
 AISCAST_SRC=~/code/aiscast test/e2e.sh
 AISCAST_SRC=~/code/aiscast test/settings.sh
 test/setup.sh
+test/wifi.sh
 test/update.sh
 ```
 
@@ -135,7 +146,9 @@ test/update.sh
 
 `test/settings.sh` runs the agent against the same local aiscast and covers the settings file from the card and the settings page, the station name, the Wi-Fi country, receiver settings and outputs in AIS-catcher's config, going back from settings that do not come up, the Tailscale login and start over.
 
-`test/setup.sh` runs the status file, the pages' server, start over and one pass at a time of the setup watcher in the same container, with NetworkManager, Docker, systemd and wifi-connect replaced by stubs.
+`test/setup.sh` runs the status file, the pages' server, reset and one pass at a time of the setup watcher in the same container, with NetworkManager, Docker, systemd and wifi-connect replaced by stubs.
+
+`test/wifi.sh` runs `openwaters-wifi`, `openwaters-networks` and the country request from the setup page in the same container: a network in range, a wrong password, a network out of range or hidden, the limit on saved networks, and the list of networks from NetworkManager and from the radio.
 
 `test/update.sh` builds releases with `release/build.sh`, serves them from the machine running the test, and runs the updater in a container whose own root filesystem stands in for the device, with stubs for systemd, apt and Docker. It covers installing and confirming a release, undoing one whose check fails or under which a working receiver stops, a wrong checksum, a release that cannot be judged yet, packages, an older release, and an updater that cannot find a release.
 

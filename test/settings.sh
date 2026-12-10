@@ -209,9 +209,10 @@ bootstrapped
 card '{"receiver":{"gain":30,"ppm":5,"bias_tee":true,"config":{"rtlsdr":{"tuner":12,"agc":true}}}}'
 agent
 expect '[.rtlsdr, .freqoffset]' "$(catcher)" '[{"tuner":12,"agc":true},null]' "an object receiver config over the gain fields"
-card '{"receiver":{"gain":30,"ppm":5,"config":[{"input":"rtlsdr","rtlsdr":{"tuner":7}}]}}'
+card '{"receiver":{"gain":30,"ppm":5,"config":[{"input":"rtlsdr","rtlsdr":{"tuner":7},"mqtt":[{"url":"mqtt://user:hidden@example.invalid"}]}]}}'
 agent
 expect '[.receiver, .rtlsdr, .freqoffset]' "$(catcher)" '[[{"input":"rtlsdr","rtlsdr":{"tuner":7}}],null,null]' "a list receiver config over the gain fields"
+grep -q hidden "$WORK/state/settings.json" "$WORK/state/ais-catcher/config.json" && fail "an MQTT feed inside a receiver list was kept"
 pass "a receiver configuration replaces the gain fields"
 
 # A change reaches a trial when it replaces a spec that worked. Its runs are counted, and the third that finds
@@ -347,8 +348,12 @@ before=$(settings)
 device openwaters-start-over 2>/dev/null || fail "start over failed"
 [ "$(settings)" = "$before" ] || fail "start over changed the settings: $(settings)"
 [ -s "$WORK/state/station.key" ] && [ -s "$WORK/state/spec.good" ] && [ -s "$WORK/state/station.name" ] || fail "start over removed the key, the spec that worked or the name"
-device env KEY_WAIT=1 openwaters-start-over --identity 2>/dev/null || fail "start over with identity failed"
-[ ! -e "$WORK/state/station.key" ] && [ ! -e "$WORK/state/station.name" ] && [ ! -e "$WORK/state/station.token" ] || fail "start over with identity left the station behind"
+old_key=$(device cat /state/station.key)
+device env NAME_WAIT=0 openwaters-start-over --identity 2>/dev/null || fail "start over with identity failed"
+[ ! -e "$WORK/state/station.name" ] && [ ! -e "$WORK/state/station.token" ] || fail "start over with identity left the station behind"
+new_key=$(device cat /state/station.key)
+[ -n "$new_key" ] && [ "$new_key" != "$old_key" ] || fail "start over with identity did not make a new station key"
+[ "$(device stat -c %a /state/station.key)" = 600 ] || fail "the new station key is not mode 600"
 expect '[.name, .wifi_country, .receiver.gain, .outputs]' "$(settings)" '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' "settings after start over with identity"
 [ "$(device stat -c %a /state/settings.json)" = 600 ] || fail "settings.json is not mode 600 after start over"
 [ -s "$WORK/state/spec.good" ] || fail "start over with identity removed the spec that worked"

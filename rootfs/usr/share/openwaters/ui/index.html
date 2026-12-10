@@ -19,9 +19,16 @@
     <h2 id="setup-title">Connect to Wi-Fi</h2>
 
     <div id="setup-pick">
+      <div class="field">
+        <label for="setup-country">Country</label>
+        <select id="setup-country" aria-describedby="setup-country-help">
+          <option value="">Choose your country</option>
+        </select>
+        <p id="setup-country-help" class="muted small">Wi-Fi rules differ by country. Choose yours so the receiver can use the same channels as your router.</p>
+      </div>
       <p id="networks-msg" class="muted" role="status" aria-live="polite"></p>
       <ul id="networks" class="networks"></ul>
-      <p class="muted small">This list was made when the setup network started. If your network is missing, move the receiver closer to your router, then unplug the receiver and plug it back in. It will look again.</p>
+      <p id="networks-note" class="muted small"></p>
       <div class="row">
         <button type="button" id="other">My network is not listed</button>
       </div>
@@ -44,6 +51,7 @@
         <label class="check"><input id="join-show" type="checkbox"> Show password</label>
       </div>
       <p id="join-error" class="error" role="alert" aria-live="assertive"></p>
+      <p id="join-status" class="muted" role="status" aria-live="polite"></p>
       <div class="row">
         <button type="submit" class="primary" id="join-submit">Connect</button>
         <button type="button" id="join-cancel">Back</button>
@@ -58,7 +66,7 @@
     </div>
   </section>
 
-  <section id="status" aria-labelledby="status-title">
+  <section id="status" hidden aria-labelledby="status-title">
     <h2 id="status-title">Status</h2>
     <dl id="readings" class="readings"></dl>
     <details id="devices-box" hidden>
@@ -69,33 +77,8 @@
     <p><a id="map-link" href="#" hidden>Open the live receiver map</a></p>
     <p><a id="settings-link" href="/settings" hidden>Settings</a></p>
   </section>
-
-  <section id="remote" aria-labelledby="remote-title">
-    <h2 id="remote-title">Remote support</h2>
-    <p id="remote-connected" hidden>Remote support is connected. Open Waters can reach this receiver to help with it.</p>
-    <div id="remote-code-box" hidden>
-      <p>Open Waters support may ask for this code so they can connect to the receiver and help. Only give it to Open Waters.</p>
-      <p id="remote-code" class="code"></p>
-    </div>
-    <p id="remote-off" class="muted">Remote support is not connected yet.</p>
-  </section>
-
-  <section id="reset" class="danger" hidden aria-labelledby="reset-title">
-    <h2 id="reset-title">Start over</h2>
-    <p>Use this to move the receiver to a new Wi-Fi network.</p>
-    <button type="button" id="reset-open" class="danger-btn" aria-expanded="false" aria-controls="reset-confirm">Start over</button>
-    <div id="reset-confirm" hidden>
-      <p>The receiver forgets its saved Wi-Fi networks and brings up <strong id="reset-ap">its setup network</strong>. It goes offline until Wi-Fi is set up again. Wired connections and remote access for Open Waters support stay as they are, and so does the station unless you check the box below.</p>
-      <label class="check"><input id="reset-identity" type="checkbox"> Also create a new station identity</label>
-      <p class="muted small">The receiver then appears on Open Waters as a new station, and its history stays with the old one.</p>
-      <div class="row">
-        <button type="button" id="reset-go" class="danger-btn">Forget Wi-Fi and start over</button>
-        <button type="button" id="reset-cancel">Cancel</button>
-      </div>
-    </div>
-    <p id="reset-result" role="status" aria-live="polite"></p>
-  </section>
 </main>
+<script src="/static/shared.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

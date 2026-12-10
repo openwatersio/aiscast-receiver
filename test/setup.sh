@@ -113,13 +113,20 @@ own="-H 'X-Openwaters-Request: 1'"
 [ "$(get "$post $own -d 'identity=true'")" = 403 ] || fail "start over accepted a form post"
 [ "$(get "$post $own $json -H 'Host: evil.example' -d '{}'")" = 421 ] || fail "start over accepted for another host"
 [ "$(get "$post $own $json -H 'Origin: http://evil.example' -d '{}'")" = 403 ] || fail "start over accepted from another origin"
-[ "$(get "$post $own $json -d 'nonsense'")" = 400 ] || fail "start over accepted a body that is not JSON"
 dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a request file"
-[ "$(get "$post $own $json -d '{\"identity\":\"yes\"}'")" = 202 ] || fail "start over was refused"
-[ "$(dev cat /run/openwaters-web/start-over)" = settings ] || fail "anything but true asked for a new identity"
-[ "$(get "$post $own $json -H 'Origin: http://127.0.0.1:8080' -d '{\"identity\":true}'")" = 202 ] || fail "start over with identity was refused"
+[ "$(get "$post $own $json -d 'nonsense'")" = 400 ] || fail "start over accepted a body that is not JSON"
+[ "$(get "$post $own $json")" = 400 ] || fail "start over accepted an empty body"
+[ "$(get "$post $own $json -d '[]'")" = 400 ] || fail "start over accepted a body that is not an object"
+dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a request file"
+# A page loaded before an update still sends false, and only true makes a new station.
+for body in '{"identity":false}' '{"identity":"yes"}' '{}'; do
+  [ "$(get "$post $own $json -d '$body'")" = 202 ] || fail "start over $body was refused"
+  [ "$(dev cat /run/openwaters-web/start-over)" = settings ] || fail "start over $body asked for $(dev cat /run/openwaters-web/start-over)"
+done
+[ "$(get "$post $own $json -H 'Origin: http://127.0.0.1:8080' -d '{\"identity\":true}'")" = 202 ] || fail "a reset was refused"
 [ "$(dev cat /run/openwaters-web/start-over)" = identity ] || fail "the request file is $(dev cat /run/openwaters-web/start-over)"
-pass "the status page serves only its files and takes a start over request only from itself"
+[ "$(get -X OPTIONS http://127.0.0.1:8080/start-over)" = 501 ] || fail "the local network's server answered a preflight"
+pass "the status page serves only its files and takes a reset request only from itself"
 
 # Settings page server
 [ "$(get http://127.0.0.1:8080/settings)" = 200 ] || fail "the settings page is not served"
@@ -147,7 +154,84 @@ done
 dev grep -q 'u00' /run/openwaters-web/settings && fail "the settings request spells out characters outside ASCII"
 dev rm /run/openwaters-web/settings
 dev test ! -e /run/openwaters-web/settings || fail "a refused settings request left a request file"
+reply=$(sh "curl -s $sconf $own $json -d '{\"outputs\":[{\"type\":\"udp\",\"host\":\"a.example\",\"port\":1},{\"type\":\"tcp\",\"host\":\"a.example\",\"port\":0}]}'")
+[ "$(jq -r .error <<<"$reply")" = "Destination 2 needs a port from 1 to 65535." ] || fail "a bad destination gave $reply"
 pass "the settings page is served and takes settings only from itself, checked before they are kept"
+
+# Wi-Fi from the settings page
+wifi='-X POST http://127.0.0.1:8080/wifi'
+good='{"ssid":"Café ✓","password":"pass word!"}'
+[ "$(get "$wifi $json -d '$good'")" = 403 ] || fail "a Wi-Fi network was accepted without the request header"
+[ "$(get "$wifi $own -H 'Content-Type: text/plain' -d '$good'")" = 403 ] || fail "a Wi-Fi network was accepted as plain text"
+[ "$(get "$wifi $own $json -H 'Origin: http://evil.example' -d '$good'")" = 403 ] || fail "a Wi-Fi network was accepted from another origin"
+[ "$(get "$wifi $own $json -H 'Host: evil.example' -d '$good'")" = 421 ] || fail "a Wi-Fi network was accepted for another host"
+for body in 'nonsense' '[]' '{"ssid":"a"}' '{"ssid":"a","password":"","x":1}' '{"ssid":"","password":""}' '{"ssid":"a\nb","password":""}' \
+  '{"ssid":"123456789012345678901234567890123","password":""}' '{"ssid":"øøøøøøøøøøøøøøøøø","password":""}' '{"ssid":"\ud800","password":""}' \
+  '{"ssid":"a","password":"short"}' '{"ssid":"a","password":"pässword1"}' '{"ssid":"a","password":null}' \
+  '{"ssid":"a","password":"g234567890123456789012345678901234567890123456789012345678901234"}'; do
+  reply=$(sh "curl -s -w ' %{http_code}' $wifi $own $json -d '$body'")
+  [ "${reply##* }" = 400 ] || fail "Wi-Fi $body answered ${reply##* }"
+  [ "$(jq -r '.error | type' <<<"${reply% *}")" = string ] || fail "Wi-Fi $body gave no error message: $reply"
+done
+dev test ! -e /run/openwaters-web/wifi || fail "a refused Wi-Fi request left a request file"
+[ "$(get "$wifi $own $json -d '$good'")" = 202 ] || fail "a good Wi-Fi network was refused"
+[ "$(dev cat /run/openwaters-web/wifi)" = "$good" ] || fail "the Wi-Fi request file is $(dev cat /run/openwaters-web/wifi)"
+# A request the receiver has not taken yet is not replaced: its sender is waiting to hear about it.
+[ "$(get "$wifi $own $json -d '{\"password\":\"\",\"ssid\":\"Open\"}'")" = 409 ] || fail "a second network replaced one the receiver had not taken yet"
+[ "$(dev cat /run/openwaters-web/wifi)" = "$good" ] || fail "a refused second network changed the request file"
+# One left for minutes was never taken, and does not block the next.
+dev touch -d '10 minutes ago' /run/openwaters-web/wifi
+[ "$(get "$wifi $own $json -d '{\"password\":\"\",\"ssid\":\"Open\"}'")" = 202 ] || fail "an open network was refused"
+[ "$(dev cat /run/openwaters-web/wifi)" = '{"ssid":"Open","password":""}' ] || fail "the Wi-Fi request file is $(dev cat /run/openwaters-web/wifi)"
+key=1234567890abcdef1234567890ABCDEF1234567890abcdef1234567890abcdef
+dev rm /run/openwaters-web/wifi
+[ "$(get "$wifi $own $json -d '{\"ssid\":\"Key\",\"password\":\"$key\"}'")" = 202 ] || fail "a 64-digit key was refused"
+dev rm /run/openwaters-web/wifi
+pass "the settings page takes a Wi-Fi network only from itself, checked before it is kept"
+
+# The Wi-Fi country, saved by itself from the settings page
+wcountry='-X POST http://127.0.0.1:8080/wifi-country'
+[ "$(get "$wcountry $json -d '{\"wifi_country\":\"NL\"}'")" = 403 ] || fail "a country was accepted without the request header"
+[ "$(get "$wcountry $own -H 'Content-Type: text/plain' -d NL")" = 403 ] || fail "a country was accepted as plain text"
+[ "$(get "$wcountry $own $json -H 'Origin: http://evil.example' -d '{\"wifi_country\":\"NL\"}'")" = 403 ] || fail "a country was accepted from another origin"
+[ "$(get "$wcountry $own $json -H 'Host: evil.example' -d '{\"wifi_country\":\"NL\"}'")" = 421 ] || fail "a country was accepted for another host"
+for body in 'NL' '[]' '{}' '{"wifi_country":""}' '{"wifi_country":"nl"}' '{"wifi_country":"NLD"}' '{"wifi_country":null}' '{"wifi_country":"NL","x":1}'; do
+  reply=$(sh "curl -s -w ' %{http_code}' $wcountry $own $json -d '$body'")
+  [ "${reply##* }" = 400 ] || fail "country $body answered ${reply##* }"
+  [ "$(jq -r '.error | type' <<<"${reply% *}")" = string ] || fail "country $body gave no error message: $reply"
+done
+dev test ! -e /run/openwaters-web/settings-country || fail "a refused country left a request file"
+[ "$(get "$wcountry $own $json -d '{\"wifi_country\":\"NL\"}'")" = 202 ] || fail "a good country was refused"
+[ "$(dev cat /run/openwaters-web/settings-country)" = NL ] || fail "the country request file is $(dev cat /run/openwaters-web/settings-country)"
+dev rm /run/openwaters-web/settings-country
+pass "the settings page saves the Wi-Fi country only from itself"
+
+# The setup network's instance takes only the country, from the page wifi-connect serves.
+docker exec --detach -e OPENWATERS_WEB_SETUP=1 -e OPENWATERS_WEB_PORT=8081 "$NAME" python3 /usr/local/lib/openwaters/web-server
+country='-X POST http://127.0.0.1:8081/wifi-country'
+for _ in $(seq 50); do [ "$(get "$country -d US")" = 202 ] && break; sleep 0.2; done
+[ "$(dev cat /run/openwaters-web/settings-country)" = US ] || fail "the setup instance did not take a country"
+[ "$(get "$country -H 'Content-Type: text/plain' -H 'Host: anything.example' -H 'Origin: http://192.168.42.1' -d 'GB'")" = 202 ] || fail "the setup instance refused a country from the setup page"
+[ "$(dev cat /run/openwaters-web/settings-country)" = GB ] || fail "the country request file is $(dev cat /run/openwaters-web/settings-country)"
+for body in us USA U1 12345678901234567; do
+  [ "$(get "$country -d '$body'")" = 400 ] || fail "the setup instance took the country $body"
+done
+[ "$(dev cat /run/openwaters-web/settings-country)" = GB ] || fail "a refused country was written"
+sh "curl -s -D - -o /dev/null $country -d NO" | grep -qi '^access-control-allow-origin: \*' || fail "the setup instance's reply cannot be read by the setup page"
+[ "$(get "-X OPTIONS http://127.0.0.1:8081/wifi-country")" = 204 ] || fail "the setup instance did not answer a preflight"
+for path in / /static/status.json /settings; do
+  [ "$(get "http://127.0.0.1:8081$path")" = 404 ] || fail "the setup instance served $path"
+done
+for path in /wifi /settings /start-over; do
+  [ "$(get "-X POST http://127.0.0.1:8081$path $own $json -d '{}'")" = 404 ] || fail "the setup instance answered $path"
+done
+# Only a phone on the access point, or the device itself, is answered; the container's own address is on neither.
+addr=$(dev python3 -c 'import socket; print(socket.gethostbyname(socket.gethostname()))')
+[ "$(get "-X POST http://$addr:8081/wifi-country -d FR")" = 403 ] || fail "the setup instance answered $addr, which is not on the access point"
+[ "$(get "-X OPTIONS http://$addr:8081/wifi-country")" = 403 ] || fail "the setup instance answered a preflight from $addr"
+[ "$(dev cat /run/openwaters-web/settings-country)" = NO ] || fail "a country from off the access point was written"
+dev rm /run/openwaters-web/settings-country
+pass "the setup instance takes a two-letter country from the access point and nothing else"
 
 # Start over
 sh 'echo settings >/run/openwaters-web/start-over'
@@ -173,15 +257,27 @@ dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 pass "an unknown or missing request never removes the station"
 
 sh 'echo identity >/run/openwaters-web/start-over; rm /stub/systemctl.calls; rm -f /run/openwaters/setup-now'
-docker exec -e KEY_WAIT=1 "$NAME" openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
+docker exec -e NAME_WAIT=0 "$NAME" openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
 sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "start over with identity did not ask for the access point or left its marker"
-sh '[ ! -e /state/station.key ] && [ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ] && [ ! -e /state/station.name ]' || fail "start over with identity left the station behind"
+sh '[ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ] && [ ! -e /state/station.name ]' || fail "start over with identity left the station behind"
+# The new station's key is made at once, so the page that asked can name the setup network.
+[ -n "$(dev cat /state/station.key)" ] && [ "$(dev cat /state/station.key)" != "$key_before" ] || fail "start over with identity did not make a new station key"
+[ "$(dev jq -r .short_id /run/openwaters/ui/static/status.json)" = "$(sh 'openssl pkey -in /state/station.key -pubout -outform DER | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F')" ] || fail "the status file does not show the new station after a reset"
 [ "$(dev jq -c '[.name, .wifi_country, .receiver.gain, .outputs]' /state/settings.json)" = '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' ] || fail "start over with identity left settings $(dev cat /state/settings.json)"
 sh '[ -s /state/spec.good ]' || fail "start over with identity removed the spec that worked"
 dev grep -q '^rm --force ais-catcher' /stub/docker.calls || fail "the old station's AIS-catcher was left running"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not started again"
 dev openwaters-start-over --bogus 2>/dev/null && fail "an unknown option was accepted"
-pass "start over with identity removes the station key, token and feeder, and blanks the name"
+pass "start over with identity makes a new station, removes the token and feeder, and blanks the name"
+
+# A reset that cannot forget a network still opens the setup network the page promised and starts the agent
+# for the new station, and says it failed.
+sh 'echo "u9:802-11-wireless" >/stub/nmcli.connections; touch /stub/nmcli.delete-fail; rm -f /stub/systemctl.calls /run/openwaters/setup-now'
+docker exec -e NAME_WAIT=0 "$NAME" openwaters-start-over --identity 2>/dev/null && fail "a reset that could not forget a network reported success"
+sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "a reset that could not forget a network did not ask for the access point"
+dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "a reset that could not forget a network did not start the agent"
+sh 'rm -f /stub/nmcli.delete-fail /stub/nmcli.connections'
+pass "a reset that cannot forget a network still opens the setup network and starts the agent"
 
 # Setup watcher
 watch() { docker exec -e NETWATCH_ONCE=1 -e POLL=15 -e SETUP_POLL=1 "$@" "$NAME" openwaters-netwatch 2>/dev/null; }
@@ -196,7 +292,7 @@ watch -e OFFLINE_GRACE=30
 sh 'touch /run/openwaters/starting-over'
 watch -e OFFLINE_GRACE=15
 [ "$(calls)" = 0 ] || fail "the access point started while start over was running"
-sh 'rm /run/openwaters/starting-over'
+sh 'rm /run/openwaters/starting-over /state/station.key'
 watch -e OFFLINE_GRACE=15
 [ "$(calls)" = 1 ] || fail "the access point did not start when offline"
 dev grep -q -- "--portal-ssid OpenWaters-SETUP " /stub/wifi-connect.calls || fail "with no key the access point was named: $(dev cat /stub/wifi-connect.calls)"

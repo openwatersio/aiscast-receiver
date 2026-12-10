@@ -34,6 +34,8 @@ jobs:
         run: sudo env "PATH=$PATH" "AISCAST_SRC=$PWD/.aiscast" test/settings.sh
       - name: Setup and status pages
         run: sudo env "PATH=$PATH" test/setup.sh
+      - name: Wi-Fi
+        run: sudo env "PATH=$PATH" test/wifi.sh
       - name: Updates
         run: sudo env "PATH=$PATH" test/update.sh
       - name: Build the release bundle
