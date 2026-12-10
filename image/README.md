@@ -8,7 +8,7 @@ This directory builds the Open Waters receiver's SD card image: Raspberry Pi OS 
 image/build.sh
 ```
 
-The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>-<commit>[-dirty][-dev][-card-<name>].img.xz`, where `-dirty` marks a build from a working tree with uncommitted changes, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
+The image lands in `/Volumes/Work/aiscast-receiver-build/out/` as `openwaters-receiver-<date>-<commit>[-dirty][-dev][-card-<name>-<hash>].img.xz`, where `-dirty` marks a build from a working tree with uncommitted changes, with a `.sha256` file next to it. Flash it with Raspberry Pi Imager ("Use custom") or `xz -dc <file> | sudo dd of=/dev/<disk> bs=4M`.
 
 `build.sh` runs on the Mac and re-executes itself inside an OrbStack Linux machine, because rpi-image-gen supports only Debian Bookworm or Trixie arm64 build hosts. It also runs directly on such a host. Inside the machine it clones rpi-image-gen into `/srv/openwaters-build/rpi-image-gen`, checks out the commit pinned in `build.sh`, installs rpi-image-gen's host dependencies once per pinned commit, and builds in `/srv/openwaters-build/work`. The work tree lives on the machine's own disk because the build runs in a rootless podman user namespace that needs a native Linux filesystem, and it persists between builds because it holds host tools rpi-image-gen compiles on first use. On first run `build.sh` also gives the build user a subordinate UID/GID range (`/etc/subuid`, `/etc/subgid`), which OrbStack does not create and the user namespace needs.
 

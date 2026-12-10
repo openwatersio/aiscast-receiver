@@ -129,7 +129,14 @@ agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "a connection file Ne
 [ -e "$WORK/card/harbor.nmconnection" ] && [ -e "$WORK/card/other.nmconnection" ] || fail "a refused connection file was taken off the card"
 in_state grep -q Harbor /state/nm/harbor.nmconnection || fail "a refused connection file replaced a working one"
 [ "$(in_state ls /state/nm)" = harbor.nmconnection ] || fail "a refused connection file or a backup was left for NetworkManager to load"
+[ -z "$(in_state ls /state/replaced-connections)" ] || fail "a replaced connection was left behind"
 rm "$WORK/card/harbor.nmconnection" "$WORK/card/other.nmconnection"
+
+# What a run that lost power partway leaves: an unaccepted file installed, and the working one set aside.
+in_state sh -c 'cp /state/nm/harbor.nmconnection /state/replaced-connections/ && echo unfinished >/state/nm/harbor.nmconnection'
+agent 2>"$WORK/agent.log" || { cat "$WORK/agent.log"; fail "run after an interrupted import failed"; }
+in_state grep -q Harbor /state/nm/harbor.nmconnection || fail "the connection an interrupted import replaced was not put back"
+[ -z "$(in_state ls /state/replaced-connections)" ] || fail "a restored connection was left behind"
 pass "a connection file NetworkManager refuses stays on the card and replaces nothing"
 
 runs_before_card=$(runs)

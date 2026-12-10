@@ -44,13 +44,10 @@ import_card_connection() {
   name=$(basename "$card")
   dest=$NM_CONNECTIONS_DIR/$name
   backup=$STATE_DIR/replaced-connections/$name
-  mkdir -p "$STATE_DIR/replaced-connections" || return 1
-  # A copy still here was left by a run that stopped partway, and is the connection that was working.
-  if [ -e "$backup" ]; then
-    mv "$backup" "$dest" || return 1
-  fi
   if [ -e "$dest" ]; then
-    cp -p "$dest" "$backup" || return 1
+    # Written under another name and synced first, so a copy under its final name is always whole.
+    cp -p "$dest" "$backup.new" && sync "$backup.new" && mv "$backup.new" "$backup" &&
+      sync "$STATE_DIR/replaced-connections" || return 1
   fi
   # nmcli exits 0 for a file NetworkManager refuses and says so only in its output.
   if install -m 600 -o root -g root "$card" "$dest" &&
@@ -58,6 +55,7 @@ import_card_connection() {
     [[ $output != *"Could not load"* ]] &&
     sync "$dest" "$NM_CONNECTIONS_DIR"; then
     rm -f "$backup"
+    sync "$STATE_DIR/replaced-connections"
     if remove_from_card "$card"; then
       log "installed the network connection $name from the card"
     else
@@ -78,7 +76,16 @@ import_card_connection() {
 # A NetworkManager connection file on the card is how a device learns a Wi-Fi network before it has any way
 # online. A file that cannot be installed does not stop the run: a device on Ethernet still feeds.
 import_card_connections() {
-  local card
+  local card backup
+  mkdir -p "$STATE_DIR/replaced-connections" || return 0
+  # A copy still here was left by a run that stopped partway, and is the connection that was working.
+  # It goes back whether or not the card still holds the file that was replacing it.
+  rm -f "$STATE_DIR/replaced-connections"/*.new
+  for backup in "$STATE_DIR/replaced-connections"/*.nmconnection; do
+    [ -s "$backup" ] || continue
+    mv "$backup" "$NM_CONNECTIONS_DIR/$(basename "$backup")" &&
+      nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$backup")" >/dev/null 2>&1 || true
+  done
   for card in "$CARD_DIR"/*.nmconnection; do
     [ -f "$card" ] || continue
     import_card_connection "$card" || true
