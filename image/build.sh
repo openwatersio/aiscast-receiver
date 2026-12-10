@@ -53,11 +53,29 @@ if [ -n "$dev_key" ]; then
   fi
 fi
 
+# The date and commit that name the image. Read once, on the machine the
+# build was started from and before rootfs/ is copied, so the name describes
+# the tree that went into the image. The build machine sees the checkout
+# through a shared mount, where git can report changes that are not there.
+version=${OPENWATERS_IMAGE_VERSION:-}
+if [ -z "$version" ]; then
+  version=$(date -u +%Y%m%d)
+  if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
+    version=$version-$rev
+    # rootfs/ is copied from the working tree, so the name says when the
+    # image holds more than the commit.
+    if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
+      version=$version-dirty
+    fi
+  fi
+fi
+
 if [ "$(uname -s)" = Darwin ]; then
   orb=$(command -v orb || echo /opt/homebrew/bin/orb)
   exec "$orb" -m "$MACHINE" env \
     OPENWATERS_DEV_SSH_PUBKEY="$dev_key" \
     OPENWATERS_OUT_DIR="$OUT_DIR" \
+    OPENWATERS_IMAGE_VERSION="$version" \
     ${OPENWATERS_STATE_DIR:+OPENWATERS_STATE_DIR="$OPENWATERS_STATE_DIR"} \
     bash "$IMAGE_DIR/build.sh" "$@"
 fi
@@ -132,18 +150,6 @@ if [ -n "$dev_key" ]; then
     "IGconf_device_user1sudo=nopasswd"
   )
   suffix=-dev
-fi
-
-# Read before the build copies rootfs/, so the name describes the tree that
-# went into the image.
-version=$(date -u +%Y%m%d)
-if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
-  version=$version-$rev
-  # rootfs/ is copied from the working tree, so the name says when the
-  # image holds more than the commit.
-  if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
-    version=$version-dirty
-  fi
 fi
 
 # The work tree persists between builds because it holds the host tools
