@@ -77,8 +77,13 @@ card() { put /card/settings.json <<<"$1"; }
 settings() { cat "$WORK/state/settings.json"; }
 catcher() { cat "$WORK/state/ais-catcher/config.json"; }
 runs() { grep -c '^run ' "$WORK/stub/docker.calls" 2>/dev/null || true; }
-# How many signed token requests aiscast has taken, which is how often the device spoke to it.
-signed_requests() { curl -fs "localhost:$PORT/metrics" | sed -n 's/^aiscast_keys_minted_total{signed="true"} //p'; }
+# How many token requests aiscast has taken, which is how often the device spoke to it. Every one is signed.
+signed_requests() {
+  local count
+  count=$(curl -fs "localhost:$PORT/metrics" | sed -n 's/^aiscast_keys_minted_total //p')
+  [ -n "$count" ] || fail "aiscast's metrics have no aiscast_keys_minted_total"
+  echo "$count"
+}
 json() { jq -c "$1" <<<"$2"; }
 # Compares a value in some JSON with what is expected.
 expect() { [ "$(json "$1" "$2")" = "$(jq -c . <<<"$3")" ] || fail "$4: $1 is $(json "$1" "$2"), want $3 in ${2:0:600}"; }

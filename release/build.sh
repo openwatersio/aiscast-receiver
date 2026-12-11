@@ -27,12 +27,18 @@ CACHE=${OPENWATERS_CACHE_DIR:-$OUT/cache}
 
 sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
 
-# The version is the time of the commit to the second, then the commit. A later commit on main is a later release, which is
-# how a device knows a release is newer than what it runs. The time is in UTC so every build of a commit
-# gets the same version.
+# The version is the time of the commit to the second, the number of commits that lead to it, then the commit:
+# 20260107093000.412-abc1234. A later commit on main has a later time, or the same time and a higher count,
+# which is how a device knows a release is newer than what it runs. The time is in UTC so every build of a
+# commit gets the same version.
 version=${OPENWATERS_VERSION:-}
 if [ -z "$version" ]; then
-  version=$(TZ=UTC git -C "$REPO_DIR" log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S)-$(git -C "$REPO_DIR" rev-parse --short HEAD)
+  git -C "$REPO_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "build.sh: $REPO_DIR is not a git checkout. Set OPENWATERS_VERSION" >&2; exit 1; }
+  if [ "$(git -C "$REPO_DIR" rev-parse --is-shallow-repository)" != false ]; then
+    echo "build.sh: the version counts the commits, and this clone does not hold them all. Fetch the full history or set OPENWATERS_VERSION" >&2
+    exit 1
+  fi
+  version=$(TZ=UTC git -C "$REPO_DIR" log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S).$(git -C "$REPO_DIR" rev-list --count HEAD)-$(git -C "$REPO_DIR" rev-parse --short HEAD)
   # The bundle is made from the working tree, so the version says when it holds more than the commit.
   if [ -n "$(git -C "$REPO_DIR" status --porcelain -- rootfs release)" ]; then
     version=$version-dirty

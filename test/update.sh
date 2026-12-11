@@ -194,6 +194,19 @@ update
 [ "$(version)" = 202601070000-g ] || fail "the device went back to an older release"
 pass "a device never goes back to an older release"
 
+# Two commits made in the same second give two releases with the same time, which their counts order.
+publish 202601070000.9-g2
+update
+[ "$(version)" = 202601070000.9-g2 ] || fail "a release with the same time and a higher count was not installed"
+: >"$WORK/update.log"
+for same in 202601070000.9-g2 202601070000.9-g2-dirty 202601070000.8-g3 202601070000-g4; do
+  publish "$same"
+  update
+  [ "$(version)" = 202601070000.9-g2 ] || fail "the device moved to $same, which is not later"
+done
+! grep -q "installing release" "$WORK/update.log" || fail "a release that is not later was installed"
+pass "the count orders releases with the same time, and a release with the same time and count is left alone"
+
 # A release whose updater cannot find a release would leave the device on it for good.
 v8() { printf '#!/usr/bin/env bash\nexit 1\n' >rootfs/usr/local/sbin/openwaters-update; }
 publish 202601080000-h v8

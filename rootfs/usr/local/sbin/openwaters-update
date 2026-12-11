@@ -64,20 +64,22 @@ latest() {
   echo "$version"
 }
 
-# A version starts with the time of the commit it was built from, as release/build.sh writes it. Prints that
-# time padded to fourteen digits, so a date compares with a date and time.
-version_time() {
-  [[ $1 =~ ^([0-9]{8,14})([.-].*)?$ ]] || return 1
-  printf '%s%0*d\n' "${BASH_REMATCH[1]}" $((14 - ${#BASH_REMATCH[1]})) 0 | cut -c1-14
+# A version starts with the time of the commit it was built from and how many commits lead to it, as
+# release/build.sh writes them: 20260107093000.412-abc1234. Prints the time padded to fourteen digits, so a
+# date compares with a date and time, then the count, which is 0 for a version that has none.
+version_order() {
+  [[ $1 =~ ^([0-9]{8,14})(\.([0-9]{1,9}))?([.-].*)?$ ]] || return 1
+  echo "$(printf '%s%0*d' "${BASH_REMATCH[1]}" $((14 - ${#BASH_REMATCH[1]})) 0 | cut -c1-14) $((10#${BASH_REMATCH[3]:-0}))"
 }
 
 # Whether the release named first is later than the one named second. A device never goes back to an older
-# release: a card flashed from a newer image keeps its own files.
+# release: a card flashed from a newer image keeps its own files. The count orders two commits made in the
+# same second.
 newer() {
   local a b
-  a=$(version_time "$1") || return 1
-  b=$(version_time "$2") || return 0
-  [ "$a" -gt "$b" ]
+  a=$(version_order "$1") || return 1
+  b=$(version_order "$2") || return 0
+  [ "${a% *}" -gt "${b% *}" ] || { [ "${a% *}" -eq "${b% *}" ] && [ "${a#* }" -gt "${b#* }" ]; }
 }
 
 # The agent and start over hold this lock while they work, so a release is never applied under them.
