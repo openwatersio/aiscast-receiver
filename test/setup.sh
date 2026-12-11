@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the status file, the status page's server, start over and the setup watcher on Debian Trixie, with
+# Runs the status file, the status page's server, the reset and the setup watcher on Debian Trixie, with
 # NetworkManager, Docker, systemd and wifi-connect replaced by stubs.
 #
 #   test/setup.sh
@@ -106,26 +106,26 @@ name=$(dev hostname)
 [ "$(get -H "'Host: $name-4cae.local'" http://127.0.0.1:8080/)" = 421 ] || fail "a name with a short ID was answered outside Tailscale"
 [ "$(get -H "'Host: $name-2.evil.example'" http://127.0.0.1:8080/)" = 421 ] || fail "a lookalike host was answered"
 [ "$(sh "curl -s -I http://127.0.0.1:8080/static/app.js | grep -ci '^content-length'")" = 1 ] || fail "HEAD is not answered"
-post='-X POST http://127.0.0.1:8080/start-over'
+post='-X POST http://127.0.0.1:8080/reset'
 json="-H 'Content-Type: application/json'"
 own="-H 'X-Openwaters-Request: 1'"
-[ "$(get "$post $json -d '{}'")" = 403 ] || fail "start over accepted without the request header"
-[ "$(get "$post $own -d 'identity=true'")" = 403 ] || fail "start over accepted a form post"
-[ "$(get "$post $own $json -H 'Host: evil.example' -d '{}'")" = 421 ] || fail "start over accepted for another host"
-[ "$(get "$post $own $json -H 'Origin: http://evil.example' -d '{}'")" = 403 ] || fail "start over accepted from another origin"
-dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a request file"
-[ "$(get "$post $own $json -d 'nonsense'")" = 400 ] || fail "start over accepted a body that is not JSON"
-[ "$(get "$post $own $json")" = 400 ] || fail "start over accepted an empty body"
-[ "$(get "$post $own $json -d '[]'")" = 400 ] || fail "start over accepted a body that is not an object"
-dev test ! -e /run/openwaters-web/start-over || fail "a refused request left a request file"
-# A page loaded before an update still sends false, and only true makes a new station.
+[ "$(get "$post $json -d '{}'")" = 403 ] || fail "a reset accepted without the request header"
+[ "$(get "$post $own -d 'identity=true'")" = 403 ] || fail "a reset accepted a form post"
+[ "$(get "$post $own $json -H 'Host: evil.example' -d '{}'")" = 421 ] || fail "a reset accepted for another host"
+[ "$(get "$post $own $json -H 'Origin: http://evil.example' -d '{}'")" = 403 ] || fail "a reset accepted from another origin"
+dev test ! -e /run/openwaters-web/reset || fail "a refused request left a request file"
+[ "$(get "$post $own $json -d 'nonsense'")" = 400 ] || fail "a reset accepted a body that is not JSON"
+[ "$(get "$post $own $json")" = 400 ] || fail "a reset accepted an empty body"
+[ "$(get "$post $own $json -d '[]'")" = 400 ] || fail "a reset accepted a body that is not an object"
+dev test ! -e /run/openwaters-web/reset || fail "a refused request left a request file"
+# Only true makes a new station.
 for body in '{"identity":false}' '{"identity":"yes"}' '{}'; do
-  [ "$(get "$post $own $json -d '$body'")" = 202 ] || fail "start over $body was refused"
-  [ "$(dev cat /run/openwaters-web/start-over)" = settings ] || fail "start over $body asked for $(dev cat /run/openwaters-web/start-over)"
+  [ "$(get "$post $own $json -d '$body'")" = 202 ] || fail "a reset $body was refused"
+  [ "$(dev cat /run/openwaters-web/reset)" = settings ] || fail "a reset $body asked for $(dev cat /run/openwaters-web/reset)"
 done
 [ "$(get "$post $own $json -H 'Origin: http://127.0.0.1:8080' -d '{\"identity\":true}'")" = 202 ] || fail "a reset was refused"
-[ "$(dev cat /run/openwaters-web/start-over)" = identity ] || fail "the request file is $(dev cat /run/openwaters-web/start-over)"
-[ "$(get -X OPTIONS http://127.0.0.1:8080/start-over)" = 501 ] || fail "the local network's server answered a preflight"
+[ "$(dev cat /run/openwaters-web/reset)" = identity ] || fail "the request file is $(dev cat /run/openwaters-web/reset)"
+[ "$(get -X OPTIONS http://127.0.0.1:8080/reset)" = 501 ] || fail "the local network's server answered a preflight"
 pass "the status page serves only its files and takes a reset request only from itself"
 
 # Settings page server
@@ -222,7 +222,7 @@ sh "curl -s -D - -o /dev/null $country -d NO" | grep -qi '^access-control-allow-
 for path in / /static/status.json /settings; do
   [ "$(get "http://127.0.0.1:8081$path")" = 404 ] || fail "the setup instance served $path"
 done
-for path in /wifi /settings /start-over; do
+for path in /wifi /settings /reset; do
   [ "$(get "-X POST http://127.0.0.1:8081$path $own $json -d '{}'")" = 404 ] || fail "the setup instance answered $path"
 done
 # Only a phone on the access point, or the device itself, is answered; the container's own address is on neither.
@@ -233,48 +233,48 @@ addr=$(dev python3 -c 'import socket; print(socket.gethostbyname(socket.gethostn
 dev rm /run/openwaters-web/settings-country
 pass "the setup instance takes a two-letter country from the access point and nothing else"
 
-# Start over
-sh 'echo settings >/run/openwaters-web/start-over'
+# Reset
+sh 'echo settings >/run/openwaters-web/reset'
 sh 'printf "%s\n" "{\"name\":\"Test Boat\",\"wifi_country\":\"US\",\"receiver\":{\"gain\":30,\"ppm\":null,\"bias_tee\":false,\"config\":null},\"outputs\":[{\"type\":\"udp\",\"host\":\"10.0.0.5\",\"port\":10110}]}" >/state/settings.json; echo good >/state/spec.good; echo tried >/state/spec.trial; echo failed >/state/spec.failed; echo "Test Boat" >/state/station.name'
 settings_before=$(dev cat /state/settings.json)
 key_before=$(dev cat /state/station.key)
-dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
-[ "$(dev cat /stub/nmcli.connections)" = "u2:802-3-ethernet" ] || fail "connections after start over: $(dev cat /stub/nmcli.connections)"
-[ "$(dev cat /state/station.key)" = "$key_before" ] || fail "start over changed the station key"
-dev test -e /state/station.token || fail "start over removed the token"
-[ "$(dev ls /state/replaced-connections)" = wired.nmconnection ] || fail "start over kept a set-aside Wi-Fi connection or removed a wired one"
-dev grep -q '^stop openwaters-agent.service' /stub/systemctl.calls || fail "start over did not stop a running agent"
-dev test ! -e /run/openwaters-web/start-over || fail "the request file was left behind"
-dev test -e /run/openwaters/setup-now || fail "start over did not ask for the setup access point"
-[ "$(dev cat /state/settings.json)" = "$settings_before" ] || fail "start over changed the settings: $(dev cat /state/settings.json)"
-sh '[ -s /state/spec.good ] && [ -s /state/spec.trial ] && [ -s /state/spec.failed ] && [ -s /state/station.name ]' || fail "start over removed what the device learned about its receiver or its name"
-pass "start over forgets Wi-Fi and keeps the station and its settings"
+dev openwaters-reset --request /run/openwaters-web/reset 2>/dev/null
+[ "$(dev cat /stub/nmcli.connections)" = "u2:802-3-ethernet" ] || fail "connections after a reset: $(dev cat /stub/nmcli.connections)"
+[ "$(dev cat /state/station.key)" = "$key_before" ] || fail "a reset changed the station key"
+dev test -e /state/station.token || fail "a reset removed the token"
+[ "$(dev ls /state/replaced-connections)" = wired.nmconnection ] || fail "a reset kept a set-aside Wi-Fi connection or removed a wired one"
+dev grep -q '^stop openwaters-agent.service' /stub/systemctl.calls || fail "a reset did not stop a running agent"
+dev test ! -e /run/openwaters-web/reset || fail "the request file was left behind"
+dev test -e /run/openwaters/setup-now || fail "a reset did not ask for the setup access point"
+[ "$(dev cat /state/settings.json)" = "$settings_before" ] || fail "a reset changed the settings: $(dev cat /state/settings.json)"
+sh '[ -s /state/spec.good ] && [ -s /state/spec.trial ] && [ -s /state/spec.failed ] && [ -s /state/station.name ]' || fail "a reset removed what the device learned about its receiver or its name"
+pass "a reset forgets Wi-Fi and keeps the station and its settings"
 
-sh 'echo "u4:802-11-wireless" >>/stub/nmcli.connections; echo junk >/run/openwaters-web/start-over'
-dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
+sh 'echo "u4:802-11-wireless" >>/stub/nmcli.connections; echo junk >/run/openwaters-web/reset'
+dev openwaters-reset --request /run/openwaters-web/reset 2>/dev/null
 dev test -e /state/station.key || fail "a request that does not say identity removed the key"
-dev openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
+dev openwaters-reset --request /run/openwaters-web/reset 2>/dev/null
 pass "an unknown or missing request never removes the station"
 
-sh 'echo identity >/run/openwaters-web/start-over; rm /stub/systemctl.calls; rm -f /run/openwaters/setup-now'
-docker exec -e NAME_WAIT=0 "$NAME" openwaters-start-over --request /run/openwaters-web/start-over 2>/dev/null
-sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "start over with identity did not ask for the access point or left its marker"
-sh '[ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ] && [ ! -e /state/station.name ]' || fail "start over with identity left the station behind"
+sh 'echo identity >/run/openwaters-web/reset; rm /stub/systemctl.calls; rm -f /run/openwaters/setup-now'
+docker exec -e NAME_WAIT=0 "$NAME" openwaters-reset --request /run/openwaters-web/reset 2>/dev/null
+sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/resetting ]' || fail "a reset with identity did not ask for the access point or left its marker"
+sh '[ ! -e /state/station.token ] && [ ! -e /state/ais-catcher ] && [ ! -e /state/station.name ]' || fail "a reset with identity left the station behind"
 # The new station's key is made at once, so the page that asked can name the setup network.
-[ -n "$(dev cat /state/station.key)" ] && [ "$(dev cat /state/station.key)" != "$key_before" ] || fail "start over with identity did not make a new station key"
+[ -n "$(dev cat /state/station.key)" ] && [ "$(dev cat /state/station.key)" != "$key_before" ] || fail "a reset with identity did not make a new station key"
 [ "$(dev jq -r .short_id /run/openwaters/ui/static/status.json)" = "$(sh 'openssl pkey -in /state/station.key -pubout -outform DER | tail -c 32 | sha256sum | cut -c1-4 | tr a-f A-F')" ] || fail "the status file does not show the new station after a reset"
-[ "$(dev jq -c '[.name, .wifi_country, .receiver.gain, .outputs]' /state/settings.json)" = '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' ] || fail "start over with identity left settings $(dev cat /state/settings.json)"
-sh '[ -s /state/spec.good ]' || fail "start over with identity removed the spec that worked"
+[ "$(dev jq -c '[.name, .wifi_country, .receiver.gain, .outputs]' /state/settings.json)" = '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' ] || fail "a reset with identity left settings $(dev cat /state/settings.json)"
+sh '[ -s /state/spec.good ]' || fail "a reset with identity removed the spec that worked"
 dev grep -q '^rm --force ais-catcher' /stub/docker.calls || fail "the old station's AIS-catcher was left running"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "the agent was not started again"
-dev openwaters-start-over --bogus 2>/dev/null && fail "an unknown option was accepted"
-pass "start over with identity makes a new station, removes the token and feeder, and blanks the name"
+dev openwaters-reset --bogus 2>/dev/null && fail "an unknown option was accepted"
+pass "a reset with identity makes a new station, removes the token and feeder, and blanks the name"
 
 # A reset that cannot forget a network still opens the setup network the page promised and starts the agent
 # for the new station, and says it failed.
 sh 'echo "u9:802-11-wireless" >/stub/nmcli.connections; touch /stub/nmcli.delete-fail; rm -f /stub/systemctl.calls /run/openwaters/setup-now'
-docker exec -e NAME_WAIT=0 "$NAME" openwaters-start-over --identity 2>/dev/null && fail "a reset that could not forget a network reported success"
-sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/starting-over ]' || fail "a reset that could not forget a network did not ask for the access point"
+docker exec -e NAME_WAIT=0 "$NAME" openwaters-reset --identity 2>/dev/null && fail "a reset that could not forget a network reported success"
+sh '[ -e /run/openwaters/setup-now ] && [ ! -e /run/openwaters/resetting ]' || fail "a reset that could not forget a network did not ask for the access point"
 dev grep -q 'start --no-block openwaters-agent.service' /stub/systemctl.calls || fail "a reset that could not forget a network did not start the agent"
 sh 'rm -f /stub/nmcli.delete-fail /stub/nmcli.connections'
 pass "a reset that cannot forget a network still opens the setup network and starts the agent"
@@ -289,10 +289,10 @@ watch
 sh 'echo disconnected >/stub/nmcli.state'
 watch -e OFFLINE_GRACE=30
 [ "$(calls)" = 0 ] || fail "the access point started before the wait was over"
-sh 'touch /run/openwaters/starting-over'
+sh 'touch /run/openwaters/resetting'
 watch -e OFFLINE_GRACE=15
-[ "$(calls)" = 0 ] || fail "the access point started while start over was running"
-sh 'rm /run/openwaters/starting-over /state/station.key'
+[ "$(calls)" = 0 ] || fail "the access point started while a reset was running"
+sh 'rm /run/openwaters/resetting /state/station.key'
 watch -e OFFLINE_GRACE=15
 [ "$(calls)" = 1 ] || fail "the access point did not start when offline"
 dev grep -q -- "--portal-ssid OpenWaters-SETUP " /stub/wifi-connect.calls || fail "with no key the access point was named: $(dev cat /stub/wifi-connect.calls)"
@@ -356,7 +356,7 @@ sh 'echo 3 >/stub/wifi-connect.stay; echo connected >/stub/nmcli.state; touch /r
 before=$(calls)
 start=$(date +%s)
 watch
-[ "$(calls)" = $((before + 1)) ] || fail "a start over request did not start the access point"
+[ "$(calls)" = $((before + 1)) ] || fail "a reset request did not start the access point"
 [ $(($(date +%s) - start)) -ge 3 ] || fail "a wired connection closed an access point a person asked for"
-dev test ! -e /run/openwaters/setup-now || fail "the start over request was not cleared"
+dev test ! -e /run/openwaters/setup-now || fail "the reset request was not cleared"
 pass "the watcher recovers from a stop, needs Wi-Fi, and yields to a cable unless asked"

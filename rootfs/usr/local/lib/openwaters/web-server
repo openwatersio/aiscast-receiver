@@ -274,14 +274,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not own_host(self.headers.get("Host")):
             self.send_error(421)
             return
-        if self.path not in ("/start-over", "/settings", "/wifi", "/wifi-country"):
+        if self.path not in ("/reset", "/settings", "/wifi", "/wifi-country"):
             self.send_error(404)
             return
         if not self.trusted_post():
             self.send_error(403)
             return
-        if self.path == "/start-over":
-            self.start_over()
+        if self.path == "/reset":
+            self.reset()
         elif self.path == "/wifi":
             self.change_wifi()
         elif self.path == "/wifi-country":
@@ -349,16 +349,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def start_over(self):
-        # Only an explicit true makes a new station. A page loaded before
-        # the reset made a new station every time still sends false, and
-        # that must keep meaning forget Wi-Fi and keep the station.
+    def reset(self):
+        # Only an explicit true makes a new station. Anything else forgets
+        # Wi-Fi and keeps the station.
         try:
             identity = self.read_json(1024).get("identity") is True
         except (ValueError, AttributeError):
             self.send_error(400)
             return
-        self.leave_request("start-over", "identity" if identity else "settings")
+        self.leave_request("reset", "identity" if identity else "settings")
         print(f"reset requested, identity={identity}", file=sys.stderr, flush=True)
         self.reply_json(202, {"accepted": True})
 

@@ -1,0 +1,6 @@
+[Unit]
+Description=Reset the Open Waters receiver
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/openwaters-reset --request /run/openwaters-web/reset

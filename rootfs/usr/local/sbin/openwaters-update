@@ -13,6 +13,7 @@
 #
 #   openwaters-update            look for a release and install it
 #   openwaters-update --latest   print the latest release's version
+#   openwaters-update --newer A B   succeed when a device on version B would install version A
 set -euo pipefail
 
 CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
@@ -82,7 +83,7 @@ newer() {
   [ "${a% *}" -gt "${b% *}" ] || { [ "${a% *}" -eq "${b% *}" ] && [ "${a#* }" -gt "${b#* }" ]; }
 }
 
-# The agent and start over hold this lock while they work, so a release is never applied under them.
+# The agent and a reset hold this lock while they work, so a release is never applied under them.
 agent_lock() {
   exec 8>"$STATE_DIR/.lock"
   flock --timeout "$AGENT_WAIT" 8
@@ -308,6 +309,9 @@ resume() {
 if [ "${1:-}" = --latest ]; then
   latest
   exit
+fi
+if [ "${1:-}" = --newer ]; then
+  if newer "${2:-}" "${3:-}"; then exit 0; else exit 1; fi
 fi
 
 if [ "$(id -u)" != 0 ]; then

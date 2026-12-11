@@ -14,7 +14,7 @@ The managed AIS receiver kit: a Raspberry Pi image that feeds [Open Waters AIS](
   - [web-server](rootfs/usr/local/lib/openwaters/web-server) and [ui/](rootfs/usr/share/openwaters/ui/): the status and settings pages and the server for them on the local network.
   - [openwaters-wifi](rootfs/usr/local/sbin/openwaters-wifi): saves and joins a Wi-Fi network the settings page asks for.
   - [openwaters-networks](rootfs/usr/local/sbin/openwaters-networks): writes the list of Wi-Fi networks in range that the pages show.
-  - [openwaters-start-over](rootfs/usr/local/sbin/openwaters-start-over): resets the device to Wi-Fi setup as a new station.
+  - [openwaters-reset](rootfs/usr/local/sbin/openwaters-reset): resets the device to Wi-Fi setup as a new station.
 - [release/](release/): what turns `rootfs/` into a release. [apply.sh](release/apply.sh) installs one, [verify](release/verify) checks a device under it, and [build.sh](release/build.sh) builds the bundle.
 - [bin/new-station](bin/new-station): makes a station key before its receiver exists.
 - [image/](image/): the rpi-image-gen configuration and build script for the SD card image. [image/README.md](image/README.md) covers the build host.
@@ -101,7 +101,7 @@ A release replaces everything on the device but the updater and its units. Those
 
 Going back puts every file of the earlier release in place and removes units the failed one added. Other files the failed release added stay, and so does a package it installed.
 
-To publish a release, publish a GitHub release for a commit on `main`. [release.yml](.github/workflows/release.yml) builds the bundle from that commit and attaches `version`, `openwaters-receiver.tar.gz` and its `.sha256`. Every device follows the latest release, so install the bundle on a test device first:
+To publish a release, publish a GitHub release for a commit on `main`. [release.yml](.github/workflows/release.yml) builds the bundle from that commit and attaches `version`, `openwaters-receiver.tar.gz` and its `.sha256`. It attaches nothing when [release/check-order](release/check-order) finds the version is not later than one already published, because no device on that release would install it. A release that fails that check or the build is turned back into a draft, so the one before it stays the latest. Publish it again once the cause is fixed. A release refused for its order has to be made from a later commit. Publish one release at a time: the check also refuses a release while another has no files yet. Pre-releases are not counted, because a device never follows one, so making a pre-release a full release later is not checked. Every device follows the latest release, so install the bundle on a test device first:
 
 ```sh
 release/build.sh /tmp/release
@@ -126,8 +126,8 @@ The password travels from the browser to the device over the local network witho
 Reset, at the bottom of the settings page, makes the device forget its saved Wi-Fi networks, become a new station and open the setup access point. The station key, its token, the station's name and the AIS-catcher container are removed and a new key is made at once, before Wi-Fi is forgotten, so the page that asked can show the setup network's new name: it changes with the short ID. Wired connections, the other settings and remote support stay. The old station's history and name stay with the old station. A connection file still on the card is installed again by the agent's next run.
 
 ```sh
-sudo openwaters-start-over --identity   # what the page asks for
-sudo openwaters-start-over              # forget Wi-Fi and keep the station
+sudo openwaters-reset --identity   # what the page asks for
+sudo openwaters-reset              # forget Wi-Fi and keep the station
 ```
 
 It stops a running agent first and holds the lock the agent runs under.
@@ -144,18 +144,18 @@ test/update.sh
 
 `test/e2e.sh` builds aiscast from that checkout and runs it locally with a throwaway issuer key. It runs the agent in a Debian Trixie container with a stub `docker`, then starts the pinned AIS-catcher image with a copy of the config the agent wrote, with a UDP input in place of a radio, and checks that the station shows up in aiscast's `/v1/stations`.
 
-`test/settings.sh` runs the agent against the same local aiscast and covers the settings file from the card and the settings page, the station name, the Wi-Fi country, receiver settings and outputs in AIS-catcher's config, going back from settings that do not come up, the Tailscale login and start over.
+`test/settings.sh` runs the agent against the same local aiscast and covers the settings file from the card and the settings page, the station name, the Wi-Fi country, receiver settings and outputs in AIS-catcher's config, going back from settings that do not come up, the Tailscale login and a reset.
 
 `test/setup.sh` runs the status file, the pages' server, reset and one pass at a time of the setup watcher in the same container, with NetworkManager, Docker, systemd and wifi-connect replaced by stubs.
 
 `test/wifi.sh` runs `openwaters-wifi`, `openwaters-networks` and the country request from the setup page in the same container: a network in range, a wrong password, a network out of range or hidden, the limit on saved networks, and the list of networks from NetworkManager and from the radio.
 
-`test/update.sh` builds releases with `release/build.sh`, serves them from the machine running the test, and runs the updater in a container whose own root filesystem stands in for the device, with stubs for systemd, apt and Docker. It covers installing and confirming a release, undoing one whose check fails or under which a working receiver stops, a wrong checksum, a release that cannot be judged yet, packages, an older release, and an updater that cannot find a release.
+`test/update.sh` builds releases with `release/build.sh`, serves them from the machine running the test, and runs the updater in a container whose own root filesystem stands in for the device, with stubs for systemd, apt and Docker. It covers installing and confirming a release, undoing one whose check fails or under which a working receiver stops, a wrong checksum, a release that cannot be judged yet, packages, an older release, an updater that cannot find a release, and the check that refuses to publish a release that is not later than the ones before it.
 
 The tests need Go, Docker, `jq` and `shellcheck`-clean scripts:
 
 ```sh
-shellcheck rootfs/usr/local/sbin/openwaters-* release/*.sh release/verify bin/new-station test/*.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
+shellcheck rootfs/usr/local/sbin/openwaters-* release/*.sh release/verify release/check-order bin/new-station test/*.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
 ```
 
 The tests run on macOS with Docker. They stub `nmcli`, so NetworkManager never reads a connection file. They do not cover wifi-connect and its access point, the pages in a phone's browser, the systemd units, the agent's own `docker run` command, joining a Wi-Fi network, card files copied by the image build, an SDR, TLS to the production server, the real Tailscale client, `raspi-config`, AIS-catcher's behavior under changed receiver settings, `apt` installing a package, a release downloaded from GitHub, or the image booting on a Pi. Those are checked on hardware.

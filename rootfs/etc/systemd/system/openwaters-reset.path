@@ -2,7 +2,7 @@
 Description=Watch for a reset request from the settings page
 
 [Path]
-PathExists=/run/openwaters-web/start-over
+PathExists=/run/openwaters-web/reset
 
 [Install]
 WantedBy=multi-user.target

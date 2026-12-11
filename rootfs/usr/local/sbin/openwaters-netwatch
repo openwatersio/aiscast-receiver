@@ -203,8 +203,8 @@ fi
 offline_for=0
 while true; do
   if saved_wifi; then grace=$OFFLINE_GRACE; else grace=$NEW_GRACE; fi
-  # Start over is forgetting the saved networks and will ask for the access point when it is ready.
-  if [ -e "$RUN_DIR/starting-over" ]; then
+  # A reset is forgetting the saved networks and will ask for the access point when it is ready.
+  if [ -e "$RUN_DIR/resetting" ]; then
     offline_for=0
   elif [ -e "$RUN_DIR/setup-now" ] && has_wifi; then
     run_setup asked

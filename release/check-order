@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Checks that a release about to be published is later than every release already published, by the
+# order a device uses. A device never goes back, so a release that is not later than one devices already
+# run would be skipped by them without a word.
+#
+#   TAG=v2 release/check-order out/version
+#
+# Reads the releases with `gh`, which needs GH_TOKEN and GH_REPO. TAG names the release being published,
+# which is left out of the comparison. So are drafts and pre-releases, which a device never follows. Another
+# release with no `version` file is still being published or was left without its files, and its place in
+# the order is not known, so the check fails until it has its files or is gone.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+UPDATE=${OPENWATERS_UPDATE:-$HERE/../rootfs/usr/local/sbin/openwaters-update}
+ORDERED='^[0-9]{8,14}([.-][A-Za-z0-9._-]*)?$'
+version=$(head -n 1 "$1" | tr -d '\r')
+[[ $version =~ $ORDERED ]] || { echo "check-order: $version is not a version a device can compare" >&2; exit 1; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+tags=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
+while IFS= read -r tag; do
+  [ -n "$tag" ] && [ "$tag" != "${TAG:-}" ] || continue
+  rm -f "$work/version"
+  assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+  if ! grep -qxF version <<<"$assets"; then
+    echo "check-order: the release $tag has no version file. Wait until it has its files, or delete it or make it a draft, then publish this release again" >&2
+    exit 1
+  fi
+  gh release download "$tag" --pattern version --dir "$work"
+  other=$(head -n 1 "$work/version" | tr -d '\r')
+  # A device takes any release over a version it cannot read, which would let this one pass.
+  [[ $other =~ $ORDERED ]] || { echo "check-order: the release $tag has the version $other, which cannot be compared" >&2; exit 1; }
+  if ! OPENWATERS_CONF=/dev/null bash "$UPDATE" --newer "$version" "$other"; then
+    echo "check-order: release $version is not later than $other, published as $tag. No device on $other would install it" >&2
+    exit 1
+  fi
+done <<<"$tags"
+echo "check-order: release $version is later than every published release" >&2
