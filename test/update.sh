@@ -90,6 +90,8 @@ while read -r unit; do
   dev grep -qx "enable --quiet $unit" /stub/systemctl.calls </dev/null || fail "$unit was not enabled"
 done < <(grep -v '^#' "$REPO/release/units")
 dev grep -q '^restart --no-block openwaters-update.timer' /stub/systemctl.calls || fail "the updater's timer was not started"
+dev grep -qx 'HandlePowerKey=reboot' /etc/systemd/logind.conf.d/10-openwaters.conf || fail "the power button setting was not installed"
+dev grep -qx 'reload systemd-logind.service' /stub/systemctl.calls || fail "logind was not told to read its settings again"
 pass "apply.sh installs a release on a fresh device and enables its units"
 
 update
