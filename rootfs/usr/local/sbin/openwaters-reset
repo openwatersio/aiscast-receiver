@@ -4,9 +4,9 @@
 # Open Waters when a box moves to a new network. Wired connections and Tailscale stay as they are: Tailscale is how
 # Open Waters reaches a receiver to help with it.
 #
-#   openwaters-start-over              forget Wi-Fi
-#   openwaters-start-over --identity   also become a new station
-#   openwaters-start-over --request F  take the choice from a request file written by the settings page
+#   openwaters-reset              forget Wi-Fi
+#   openwaters-reset --identity   also become a new station
+#   openwaters-reset --request F  take the choice from a request file written by the settings page
 set -euo pipefail
 
 CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
@@ -16,7 +16,7 @@ CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
 : "${RUN_DIR:=/run/openwaters}"
 : "${DOCKER:=docker}"
 
-log() { echo "openwaters-start-over: $*" >&2; }
+log() { echo "openwaters-reset: $*" >&2; }
 
 if [ "$(id -u)" != 0 ]; then
   log "must run as root"
@@ -33,14 +33,14 @@ case ${1:-} in
   # taken by renaming it, so a request that arrives while this one runs is a new file and starts a new run.
   request=${2:?--request needs a file}
   mkdir -p "$RUN_DIR"
-  mv "$request" "$RUN_DIR/start-over.taken" 2>/dev/null || exit 0
+  mv "$request" "$RUN_DIR/reset.taken" 2>/dev/null || exit 0
   # A plain file only: a link the web server's user left would have root read what it points at.
-  [ -f "$RUN_DIR/start-over.taken" ] && [ ! -L "$RUN_DIR/start-over.taken" ] &&
-    [ "$(head -c 32 "$RUN_DIR/start-over.taken")" = identity ] && identity=1
-  rm -f "$RUN_DIR/start-over.taken"
+  [ -f "$RUN_DIR/reset.taken" ] && [ ! -L "$RUN_DIR/reset.taken" ] &&
+    [ "$(head -c 32 "$RUN_DIR/reset.taken")" = identity ] && identity=1
+  rm -f "$RUN_DIR/reset.taken"
   ;;
 *)
-  echo "usage: openwaters-start-over [--identity | --request FILE]" >&2
+  echo "usage: openwaters-reset [--identity | --request FILE]" >&2
   exit 2
   ;;
 esac
@@ -55,8 +55,8 @@ flock --timeout "${LOCK_WAIT:-300}" 8 || { log "the agent is still running, try 
 # The setup watcher holds off while this is here, so it does not open the access point on its own between
 # the networks being forgotten and the request for it below.
 mkdir -p "$RUN_DIR"
-touch "$RUN_DIR/starting-over"
-trap 'rm -f "$RUN_DIR/starting-over"' EXIT
+touch "$RUN_DIR/resetting"
+trap 'rm -f "$RUN_DIR/resetting"' EXIT
 
 if [ -n "$identity" ]; then
   # AIS-catcher's config holds the old station's token, so it goes with the key.

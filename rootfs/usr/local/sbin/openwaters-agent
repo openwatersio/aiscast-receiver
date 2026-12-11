@@ -642,7 +642,7 @@ main() {
   fi
   mkdir -p "$STATE_DIR" "$RUN_DIR"
   chmod 700 "$STATE_DIR"
-  # openwaters-start-over and openwaters-update remove or replace what this run uses, so they never run at once.
+  # openwaters-reset and openwaters-update remove or replace what this run uses, so they never run at once.
   exec 8>"$STATE_DIR/.lock"
   flock 8
   trap 'echo "$AGENT_STATE" >"$RUN_DIR/agent-state"' EXIT

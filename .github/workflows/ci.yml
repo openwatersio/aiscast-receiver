@@ -27,7 +27,7 @@ jobs:
       - name: Lint
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q shellcheck
-          shellcheck rootfs/usr/local/sbin/openwaters-* release/*.sh release/verify bin/new-station test/*.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
+          shellcheck rootfs/usr/local/sbin/openwaters-* release/*.sh release/verify release/check-order bin/new-station test/*.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
           python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' rootfs/usr/local/lib/openwaters/web-server
       # As root: the scripts under test run as root in a container and leave files only root can read in
       # the directories the tests share with it.

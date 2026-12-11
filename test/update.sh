@@ -207,6 +207,36 @@ done
 ! grep -q "installing release" "$WORK/update.log" || fail "a release that is not later was installed"
 pass "the count orders releases with the same time, and a release with the same time and count is left alone"
 
+# Publishing refuses a release that devices on an earlier one would skip. gh is stood in for: v2 and v1
+# are published and v3 is the release being published, which already has its own version when the workflow
+# is run again. v0, when it is listed, has no version file.
+mkdir "$WORK/gh"
+cat >"$WORK/gh/gh" <<'GH'
+#!/usr/bin/env bash
+case "$2 $3" in
+"list "*) printf 'v3\nv2\nv1\n%s\n' "${GH_MORE:-}" ;;
+"view v2" | "view v1" | "view v3") echo version ;;
+"view "*) echo notes.txt ;;
+"download v2") echo 202601070000.9-b >"${*: -1}/version" ;;
+"download v1") cat "${GH_V1:-/dev/null}" >"${*: -1}/version"; [ -n "${GH_V1:-}" ] || echo 202601060000.5-a >"${*: -1}/version" ;;
+"download v3") cp "$CANDIDATE" "${*: -1}/version" ;;
+*) exit 1 ;;
+esac
+GH
+chmod +x "$WORK/gh/gh"
+order() { echo "$1" >"$WORK/candidate" && PATH="$WORK/gh:$PATH" CANDIDATE=$WORK/candidate TAG=v3 "$REPO/release/check-order" "$WORK/candidate" 2>/dev/null; }
+order 202601070000.10-c || fail "a release later than every published one was refused"
+! order 202601070000.9-c || fail "a release with the time and count of a published one was accepted"
+! order 202601061200.50-c || fail "a release earlier than a published one was accepted"
+echo 202601070000.10-c >"$WORK/candidate"
+refusal=$(PATH="$WORK/gh:$PATH" GH_MORE=v0 TAG=v3 "$REPO/release/check-order" "$WORK/candidate" 2>&1) && fail "a release was accepted while another had no version file"
+[[ $refusal == *"v0 has no version file"* ]] || fail "a release with no version file was refused for another reason: $refusal"
+: >"$WORK/empty"
+! GH_V1=$WORK/empty order 202601070000.10-c || fail "a release was accepted over a published version that cannot be read"
+printf '#!/bin/sh\nexit 1\n' >"$WORK/gh/gh"
+! order 202601070000.10-c || fail "a release was accepted when the published releases could not be read"
+pass "publishing refuses a release that is not later than one already published"
+
 # A release whose updater cannot find a release would leave the device on it for good.
 v8() { printf '#!/usr/bin/env bash\nexit 1\n' >rootfs/usr/local/sbin/openwaters-update; }
 publish 202601080000-h v8

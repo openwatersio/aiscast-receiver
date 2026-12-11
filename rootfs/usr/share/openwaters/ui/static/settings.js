@@ -685,14 +685,14 @@
       loadStatus()
         .then(function () {
           oldId = shortIdOf(lastStatus);
-          return fetch("/start-over", {
+          return fetch("/reset", {
             method: "POST",
             headers: { "Content-Type": "application/json", "X-Openwaters-Request": "1" },
             body: JSON.stringify({ identity: true })
           });
         })
         .then(function (r) {
-          if (r.status !== 202) throw new Error("start-over " + r.status);
+          if (r.status !== 202) throw new Error("reset " + r.status);
           resetStarted(oldId);
         })
         .catch(function () {

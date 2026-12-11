@@ -350,19 +350,19 @@ agent
 agent
 before=$(settings)
 [ -s "$WORK/state/spec.good" ] || fail "no spec.good to keep"
-device openwaters-start-over 2>/dev/null || fail "start over failed"
-[ "$(settings)" = "$before" ] || fail "start over changed the settings: $(settings)"
-[ -s "$WORK/state/station.key" ] && [ -s "$WORK/state/spec.good" ] && [ -s "$WORK/state/station.name" ] || fail "start over removed the key, the spec that worked or the name"
+device openwaters-reset 2>/dev/null || fail "the reset failed"
+[ "$(settings)" = "$before" ] || fail "a reset changed the settings: $(settings)"
+[ -s "$WORK/state/station.key" ] && [ -s "$WORK/state/spec.good" ] && [ -s "$WORK/state/station.name" ] || fail "a reset removed the key, the spec that worked or the name"
 old_key=$(device cat /state/station.key)
-device env NAME_WAIT=0 openwaters-start-over --identity 2>/dev/null || fail "start over with identity failed"
-[ ! -e "$WORK/state/station.name" ] && [ ! -e "$WORK/state/station.token" ] || fail "start over with identity left the station behind"
+device env NAME_WAIT=0 openwaters-reset --identity 2>/dev/null || fail "a reset with identity failed"
+[ ! -e "$WORK/state/station.name" ] && [ ! -e "$WORK/state/station.token" ] || fail "a reset with identity left the station behind"
 new_key=$(device cat /state/station.key)
-[ -n "$new_key" ] && [ "$new_key" != "$old_key" ] || fail "start over with identity did not make a new station key"
+[ -n "$new_key" ] && [ "$new_key" != "$old_key" ] || fail "a reset with identity did not make a new station key"
 [ "$(device stat -c %a /state/station.key)" = 600 ] || fail "the new station key is not mode 600"
-expect '[.name, .wifi_country, .receiver.gain, .outputs]' "$(settings)" '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' "settings after start over with identity"
-[ "$(device stat -c %a /state/settings.json)" = 600 ] || fail "settings.json is not mode 600 after start over"
-[ -s "$WORK/state/spec.good" ] || fail "start over with identity removed the spec that worked"
-pass "start over keeps the settings, and with identity blanks only the name"
+expect '[.name, .wifi_country, .receiver.gain, .outputs]' "$(settings)" '["","US",30,[{"type":"udp","host":"10.0.0.5","port":10110}]]' "settings after a reset with identity"
+[ "$(device stat -c %a /state/settings.json)" = 600 ] || fail "settings.json is not mode 600 after a reset"
+[ -s "$WORK/state/spec.good" ] || fail "a reset with identity removed the spec that worked"
+pass "a reset keeps the settings, and with identity blanks only the name"
 
 # A kit named by its card must not wait for a second run: the token and the name are both signed requests.
 fresh

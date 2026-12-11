@@ -7,7 +7,7 @@ ExecStart=/usr/bin/python3 /usr/local/lib/openwaters/web-server
 Restart=always
 RestartSec=5
 # The page is reachable by anyone on the local network, so the server holds no privilege beyond binding
-# port 80. Start over reaches root only through the request file in this directory.
+# port 80. A reset reaches root only through the request file in this directory.
 User=openwaters-web
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE

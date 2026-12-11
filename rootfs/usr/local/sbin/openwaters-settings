@@ -50,7 +50,7 @@ install_settings() {
   # One writer at a time. The caller that merges into the settings holds this already.
   exec 5>"$STATE_DIR/settings.lock"
   flock --nonblock 5 || [ -n "${HOLDS_LOCK:-}" ] || flock 5
-  # Its own name, because the agent, the settings page and start over can each be installing a file.
+  # Its own name, because the agent, the settings page and a reset can each be installing a file.
   new=$(umask 077 && mktemp "$SETTINGS.XXXXXX") || return 1
   # Exactly one JSON value: jq passes an empty file, or two values in a row, without complaint.
   if ! jq -c -s 'if length == 1 then .[0] else error("not one value") end | '"$SHAPE" "$file" >"$new" 2>/dev/null || [ ! -s "$new" ]; then

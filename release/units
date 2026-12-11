@@ -4,6 +4,6 @@ openwaters-status.timer
 openwaters-update.timer
 openwaters-web.service
 openwaters-netwatch.service
-openwaters-start-over.path
+openwaters-reset.path
 openwaters-settings.path
 openwaters-wifi.path

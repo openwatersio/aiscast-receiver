@@ -30,8 +30,29 @@ jobs:
             out/openwaters-receiver.tar.gz
             out/openwaters-receiver.tar.gz.sha256
 
-  publish:
+  # A device installs only a release that is later than the one it runs, so one that is not later than a
+  # release already published would never be installed. The check is the default branch's, not the tagged
+  # tree's, because it runs with a credential.
+  order:
     needs: bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: Check the release is later than the ones before it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: release/check-order out/version
+
+  publish:
+    needs: order
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -46,6 +67,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name }}
         # The version goes last: a device asks for it first, and it must not name a bundle that is not there yet.
+        # A run started again takes the version away first, so a release never names files that are being replaced.
         run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF version <<<"$assets"; then
+            gh release delete-asset "$TAG" version --yes
+          fi
           gh release upload "$TAG" out/openwaters-receiver.tar.gz out/openwaters-receiver.tar.gz.sha256 --clobber
           gh release upload "$TAG" out/version --clobber
+
+  # A release that was not built, checked and given its files would be the latest one and have no version
+  # for a device to read, so no device could find a release. As a draft it is not the latest. A release that
+  # has its version when a run started again fails keeps its files and stays.
+  withdraw:
+    needs: [bundle, order, publish]
+    if: failure() || cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ] || ! grep -qxF version <<<"$assets"; then
+            gh release edit "$TAG" --draft
+          fi
