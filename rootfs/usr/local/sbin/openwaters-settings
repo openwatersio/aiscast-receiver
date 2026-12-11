@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Keeps the settings file: the station's name, the Wi-Fi country, receiver settings and extra outputs. The
+# settings page, a file on the card and a person at a shell all change it through here, so the agent only
+# ever reads settings of one known shape.
+#
+#   openwaters-settings --install FILE   check FILE and make it the settings
+#   openwaters-settings --request FILE   the same for a request file left by the settings page, then apply it
+#   openwaters-settings --requests DIR   take every request the pages left in DIR: settings, and a Wi-Fi country
+#   openwaters-settings --publish        write the copy the settings page reads
+set -euo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${UI_DIR:=$RUN_DIR/ui}"
+
+SETTINGS=$STATE_DIR/settings.json
+
+log() { echo "openwaters-settings: $*" >&2; }
+
+# Keeps the known settings with values of the right kind and drops everything else. The settings page's
+# server checks a request too and tells the host what is wrong with it, but that server is unprivileged and
+# open to the local network, so nothing it writes is trusted here.
+SHAPE='
+  if type != "object" then error("not an object") else . end |
+  {
+    name: ((.name | strings | gsub("[[:cntrl:]]"; "") | gsub("^\\s+|\\s+$"; "") | .[0:64]) // ""),
+    wifi_country: ((.wifi_country | strings | select(test("^[A-Z]{2}$"))) // ""),
+    receiver: (((.receiver | objects) // {}) | {
+      gain: (.gain | if . == "auto" then . elif type == "number" and . >= 0 and . <= 50 then . else null end),
+      ppm: (.ppm | if type == "number" and . == floor and . >= -200 and . <= 200 then . else null end),
+      bias_tee: (.bias_tee == true),
+      config: (.config | if type == "object" then del(.mqtt) elif type == "array" then map(if type == "object" then del(.mqtt) else . end) else null end)
+    }),
+    outputs: ([(.outputs | arrays // [])[] | objects
+      | select((.type == "udp" or .type == "tcp")
+          and (.host | type == "string" and test("^[A-Za-z0-9.:-]{1,253}$"))
+          and (.port | type == "number" and . == floor and . >= 1 and . <= 65535))
+      | {type, host, port}][0:8])
+  }'
+
+install_settings() {
+  local file=$1
+  # A settings file is a few hundred bytes. The limit leaves room for a long receiver configuration.
+  [ -f "$file" ] && [ "$(wc -c <"$file")" -le 65536 ] || return 1
+  mkdir -p "$STATE_DIR"
+  local new
+  # One writer at a time. The caller that merges into the settings holds this already.
+  exec 5>"$STATE_DIR/settings.lock"
+  flock --nonblock 5 || [ -n "${HOLDS_LOCK:-}" ] || flock 5
+  # Its own name, because the agent, the settings page and start over can each be installing a file.
+  new=$(umask 077 && mktemp "$SETTINGS.XXXXXX") || return 1
+  # Exactly one JSON value: jq passes an empty file, or two values in a row, without complaint.
+  if ! jq -c -s 'if length == 1 then .[0] else error("not one value") end | '"$SHAPE" "$file" >"$new" 2>/dev/null || [ ! -s "$new" ]; then
+    rm -f "$new"
+    return 1
+  fi
+  mv "$new" "$SETTINGS"
+  sync "$SETTINGS" "$STATE_DIR" 2>/dev/null || true
+}
+
+# The settings page is static files, so what it shows is a file too, readable by anyone on the local network
+# and on the setup access point. That includes a receiver configuration, which is why the page and the README
+# say to put no password in one.
+publish() {
+  local settings=null name_error last=null wifi=null new
+  [ -s "$SETTINGS" ] && settings=$(jq -c "$SHAPE" "$SETTINGS" 2>/dev/null || echo null)
+  name_error=$(cat "$STATE_DIR/station.name-error" 2>/dev/null || true)
+  [ -s "$STATE_DIR/last-change.json" ] && last=$(jq -c 'objects' "$STATE_DIR/last-change.json" 2>/dev/null || echo null)
+  [ -s "$STATE_DIR/last-wifi.json" ] && wifi=$(jq -c 'objects' "$STATE_DIR/last-wifi.json" 2>/dev/null || echo null)
+  mkdir -p "$UI_DIR/static"
+  # Its own name, because the status writer and a save can publish at once.
+  new=$(mktemp "$UI_DIR/static/.settings.XXXXXX") || return 1
+  if jq -n --arg updated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson settings "${settings:-null}" \
+    --arg name_error "$name_error" --argjson last "${last:-null}" --argjson wifi "${wifi:-null}" '
+    {
+      updated: $updated,
+      settings: ($settings // ({} | '"$SHAPE"')),
+      name_error: (if $name_error == "" then null else $name_error end),
+      last_change: $last,
+      wifi_change: $wifi
+    }' >"$new" && chmod 644 "$new"; then
+    mv "$new" "$UI_DIR/static/settings.json"
+  else
+    rm -f "$new"
+    return 1
+  fi
+}
+
+# The web server's user writes the request files, and root reads them. A link in place of one would have
+# root read whatever it points at.
+plain() { [ -f "$1" ] && [ ! -L "$1" ]; }
+
+if [ "$(id -u)" != 0 ]; then
+  log "must run as root"
+  exit 1
+fi
+
+case ${1:-} in
+--install)
+  install_settings "${2:?--install needs a file}" || { log "$2 is not a settings file"; exit 1; }
+  ;;
+--request)
+  # The file is taken by renaming it, so a request that arrives while this one runs is a new file and
+  # starts a new run.
+  request=${2:?--request needs a file}
+  mkdir -p "$RUN_DIR"
+  mv "$request" "$RUN_DIR/settings.taken" 2>/dev/null || exit 0
+  if plain "$RUN_DIR/settings.taken" && install_settings "$RUN_DIR/settings.taken"; then
+    log "saved the settings from the settings page"
+  else
+    log "the settings page left a request that is not a settings file"
+  fi
+  rm -f "$RUN_DIR/settings.taken"
+  publish || true
+  systemctl start --no-block openwaters-agent.service || true
+  ;;
+--requests)
+  # Every request the pages can leave for this script, in the directory the web server writes to.
+  dir=${2:?--requests needs a directory}
+  "$0" --request "$dir/settings"
+  # The country is saved by itself: the setup page asks for it before the device has a network, and the
+  # settings page keeps it with Wi-Fi.
+  mkdir -p "$RUN_DIR"
+  if mv "$dir/settings-country" "$RUN_DIR/country.taken" 2>/dev/null; then
+    country=
+    ! plain "$RUN_DIR/country.taken" || country=$(head -c 16 "$RUN_DIR/country.taken" | tr -d '[:space:]')
+    rm -f "$RUN_DIR/country.taken"
+    if [[ $country =~ ^[A-Z]{2}$ ]]; then
+      # The radio first, and the settings after: the setup page joins a network next, on the channels the
+      # country allows, and takes the country showing in the published settings as the sign that it can.
+      if [ "$(raspi-config nonint get_wifi_country 2>/dev/null)" != "$country" ]; then
+        raspi-config nonint do_wifi_country "$country" >/dev/null 2>&1 || log "could not set the Wi-Fi country to $country"
+      fi
+      # Held from reading the settings to writing them, so a card file or a save in between is not lost.
+      exec 6>"$STATE_DIR/settings.lock"
+      flock 6
+      current={}
+      [ -s "$SETTINGS" ] && current=$(jq -c 'objects' "$SETTINGS" 2>/dev/null || echo '{}')
+      merged=$(mktemp)
+      jq -c --arg country "$country" '.wifi_country = $country' <<<"${current:-{\}}" >"$merged"
+      if HOLDS_LOCK=1 install_settings "$merged"; then
+        log "saved the Wi-Fi country $country"
+      fi
+      rm -f "$merged"
+      flock --unlock 6
+      publish || true
+      systemctl start --no-block openwaters-agent.service || true
+    else
+      log "a page left a country that is not two letters"
+    fi
+  fi
+  ;;
+--publish)
+  publish
+  ;;
+*)
+  echo "usage: openwaters-settings --install FILE | --request FILE | --requests DIR | --publish" >&2
+  exit 2
+  ;;
+esac

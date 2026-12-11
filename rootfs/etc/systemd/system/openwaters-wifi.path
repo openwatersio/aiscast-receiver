@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for a Wi-Fi network saved on the settings page
+
+[Path]
+PathExists=/run/openwaters-web/wifi
+
+[Install]
+WantedBy=multi-user.target

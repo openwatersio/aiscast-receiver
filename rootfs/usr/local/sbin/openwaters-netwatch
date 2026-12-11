@@ -78,18 +78,52 @@ keep_wifi_connections() {
   sync "$STATE_DIR/setup-connections"
 }
 
+# Prints the name of the network a connection file is for. A file holds it as text or as a list of bytes.
+ssid_of() {
+  local value
+  value=$(grep -m1 '^ssid=' "$1" 2>/dev/null | tr -d '\r')
+  value=${value#ssid=}
+  if [[ $value =~ ^([0-9]+\;)+$ ]]; then
+    # shellcheck disable=SC2059,SC2086
+    printf "$(printf '\\x%02x' ${value//;/ })"
+  else
+    # As text, a backslash starts an escape: \s is a space and two are one backslash. NetworkManager also
+    # writes a semicolon with a backslash of its own before it.
+    local out='' i=0 c
+    while [ "$i" -lt "${#value}" ]; do
+      c=${value:i:1}
+      if [ "$c" = "\\" ] && [ $((i + 1)) -lt "${#value}" ]; then
+        i=$((i + 1))
+        c=${value:i:1}
+        [ "$c" != s ] || c=" "
+      fi
+      out+=$c
+      i=$((i + 1))
+    done
+    printf %s "${out//\\;/;}"
+  fi
+}
+
+# Whether any saved connection is for the network named.
+saved_for() {
+  local f
+  for f in "$NM_CONNECTIONS_DIR"/*; do
+    [ -f "$f" ] && [ "$(ssid_of "$f")" = "$1" ] && return 0
+  done
+  return 1
+}
+
 # Puts back each copied connection whose network has no saved connection any more.
 restore_wifi_connections() {
   local f ssid
   for f in "$STATE_DIR/setup-connections"/*; do
     [ -f "$f" ] || continue
-    ssid=$(grep -m1 '^ssid=' "$f" | tr -d '\r')
+    ssid=$(ssid_of "$f")
     # Never over a file that is there: it is newer than the copy.
-    if [ -n "$ssid" ] && [ ! -e "$NM_CONNECTIONS_DIR/$(basename "$f")" ] &&
-      ! grep -qsxF -e "$ssid" -e "$ssid"$'\r' "$NM_CONNECTIONS_DIR"/*; then
+    if [ -n "$ssid" ] && [ ! -e "$NM_CONNECTIONS_DIR/$(basename "$f")" ] && ! saved_for "$ssid"; then
       if install -m 600 -o root -g root "$f" "$NM_CONNECTIONS_DIR/$(basename "$f")"; then
         nmcli connection load "$NM_CONNECTIONS_DIR/$(basename "$f")" >/dev/null 2>&1
-        log "put back the saved connection for ${ssid#ssid=}"
+        log "put back the saved connection for $ssid"
       fi
     fi
   done
@@ -101,6 +135,7 @@ restore_wifi_connections() {
 end_setup() {
   rm -f "$RUN_DIR/setup"
   [ -d "$STATE_DIR/setup-connections" ] && restore_wifi_connections
+  systemctl stop openwaters-web-setup.service
   systemctl start openwaters-web.service
 }
 
@@ -115,14 +150,20 @@ stop_portal() {
 
 # $1 is "asked" when a person asked for setup, and then a wired connection does not end it.
 run_setup() {
-  local ssid rc=0 why=${1:-}
+  local ssid rc=0 why=${1:-} scanned=0
   ssid=OpenWaters-$(short_id)
   mkdir -p "$RUN_DIR"
   rm -f "$RUN_DIR/setup-now"
   touch "$RUN_DIR/setup"
+  # The list of networks from before setup is not what is in range now. The page uses wifi-connect's until
+  # the first scan of this setup has been written.
+  rm -f "$UI_DIR/static/networks.json"
   keep_wifi_connections
   # wifi-connect serves the same page on the access point and needs port 80 for its captive portal.
   systemctl stop openwaters-web.service
+  # wifi-connect takes nothing but a network and its password, so the country the setup page asks for goes
+  # to a second server beside it.
+  systemctl start openwaters-web-setup.service
   openwaters-status || true
   log "starting the setup access point $ssid"
   # wifi-connect exits by itself when the device joins a network, or when nobody opens the page within
@@ -136,6 +177,12 @@ run_setup() {
       log "a wired connection came up, closing the setup access point"
       stop_portal
       break
+    fi
+    # wifi-connect's list of networks is from before the access point started. This one keeps up with a
+    # router that was switched on since, or a receiver that was moved.
+    if [ $((SECONDS - scanned)) -ge "${SCAN_EVERY:-20}" ]; then
+      openwaters-networks || true
+      scanned=$SECONDS
     fi
     sleep "${SETUP_POLL:-5}"
   done

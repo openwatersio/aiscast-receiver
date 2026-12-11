@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Writes the list of Wi-Fi networks in range for the pages to read: the settings page, to pick a network to
+# move to, and the setup page, whose list would otherwise be the one wifi-connect made before it started the
+# access point. A scan that fails writes nothing, and the pages go on with what they have.
+set -uo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${RUN_DIR:=/run/openwaters}"
+: "${UI_DIR:=$RUN_DIR/ui}"
+MAX=30
+
+# Prints a line of JSON per network NetworkManager knows of. In nmcli's terse output a colon inside a value
+# has a backslash before it, and the last two fields never hold one, so the name is everything before them.
+from_nmcli() {
+  nmcli --terse --escape yes --fields SSID,SECURITY,SIGNAL device wifi list 2>/dev/null | while IFS= read -r line; do
+    # A line that is not a name, a security and a strength is not a network.
+    [[ $line =~ ^.*:[^:]*:[0-9]+$ ]] || continue
+    signal=${line##*:}
+    rest=${line%:*}
+    security=${rest##*:}
+    ssid=${rest%:*}
+    ssid=${ssid//\\:/:}
+    ssid=${ssid//\\\\/\\}
+    case $security in
+    "" | --) security=none ;;
+    *802.1X*) security=enterprise ;;
+    *) security=wpa ;;
+    esac
+    [[ $signal =~ ^[0-9]+$ ]] || signal=0
+    jq -cn --arg ssid "$ssid" --arg security "$security" --argjson signal "$signal" '{ssid: $ssid, security: $security, signal: $signal}'
+  done
+}
+
+# The same from a scan by the radio itself. NetworkManager does not scan while the device is an access point,
+# and the radio can when asked to.
+from_iw() {
+  local dev
+  dev=$(iw dev 2>/dev/null | awk '$1 == "Interface" {print $2; exit}')
+  [ -n "$dev" ] || return 1
+  iw dev "$dev" scan ap-force 2>/dev/null | awk '
+    function emit() {
+      if (have && ssid != "") {
+        pct = int(2 * (signal + 100)); if (pct < 0) pct = 0; if (pct > 100) pct = 100
+        printf "%s\t%d\t%s\n", (enterprise ? "enterprise" : (secure ? "wpa" : "none")), pct, ssid
+      }
+    }
+    /^BSS / { emit(); have = 1; ssid = ""; signal = -100; secure = 0; enterprise = 0; next }
+    /^\tSSID: / { ssid = substr($0, 8); next }
+    /^\tsignal: / { signal = $2 + 0; next }
+    /^\t(RSN|WPA):/ { secure = 1; next }
+    /^\tcapability: .*Privacy/ { secure = 1; next }
+    /Authentication suites: .*802\.1X/ { enterprise = 1; next }
+    END { emit() }
+  ' | while IFS=$'\t' read -r security signal ssid; do
+    # iw writes a byte outside plain ASCII as \xNN and a backslash as two, which printf's %b turns back.
+    # What comes out must be text: a name that is not could not be shown or typed.
+    ssid=$(printf '%b' "$ssid")
+    printf %s "$ssid" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || continue
+    [[ $ssid == *[[:cntrl:]]* ]] && continue
+    jq -cn --arg ssid "$ssid" --arg security "$security" --argjson signal "$signal" '{ssid: $ssid, security: $security, signal: $signal}'
+  done
+}
+
+if [ -e "$RUN_DIR/setup" ]; then
+  found=$(from_iw) || exit 0
+else
+  found=$(from_nmcli) || exit 0
+fi
+# The radio hears nothing at all only when the scan did not happen.
+[ -n "$found" ] || [ ! -e "$RUN_DIR/setup" ] || exit 0
+
+mkdir -p "$UI_DIR/static"
+new=$(mktemp "$UI_DIR/static/.networks.XXXXXX") || exit 0
+# One entry per name, the strongest, without this device's own setup network.
+if jq -cs --arg updated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --argjson max "$MAX" '
+    {
+      updated: $updated,
+      networks: (
+        map(select(.ssid != "" and (.ssid | startswith("OpenWaters-") | not)))
+        | group_by(.ssid) | map(max_by(.signal)) | sort_by(-.signal) | .[:$max]
+      )
+    }' <<<"$found" >"$new" && chmod 644 "$new"; then
+  mv "$new" "$UI_DIR/static/networks.json"
+else
+  rm -f "$new"
+fi

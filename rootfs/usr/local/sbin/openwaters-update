@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Keeps a receiver on the latest release. A release is a bundle: rootfs/, apply.sh, which installs it, and
+# verify, which says whether the device is healthy under it. This script downloads the latest bundle, runs
+# its apply.sh, then runs its verify until the release is confirmed. If verify keeps failing, it runs the
+# apply.sh of the last confirmed bundle, which puts that release back, and never installs the failed one again.
+#
+# A release replaces everything on the device but this script and its units. Those go in once the release is
+# confirmed, so the code that undoes a release is never the code that release brought.
+#
+# The release on trial is the directory releases/pending. In it, `applied` says its apply.sh finished and
+# `undo` holds why it is being undone, so a run that stopped at any point, such as at a power cut, is picked
+# up where it stopped by the next one.
+#
+#   openwaters-update            look for a release and install it
+#   openwaters-update --latest   print the latest release's version
+set -euo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# A release replaces this file, and one it broke must not stop the run that would undo that release.
+# shellcheck source=/dev/null
+if [ -r "$CONF" ] && ! . "$CONF"; then
+  echo "openwaters-update: $CONF could not be read as configuration" >&2
+fi
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${VERSION_FILE:=/etc/openwaters/version}"
+# Where releases are published: the address the files `version`, `openwaters-receiver.tar.gz` and
+# `openwaters-receiver.tar.gz.sha256` sit under. Empty turns updates off.
+DEFAULT_URL=https://github.com/openwatersio/aiscast-receiver/releases/latest/download
+: "${RELEASE_URL=$DEFAULT_URL}"
+RELEASE_URL=${RELEASE_URL%/}
+# verify is run every VERIFY_INTERVAL seconds. A release is undone after VERIFY_FAILS runs that found the
+# device unhealthy. Runs that could not judge it are not counted, and after VERIFY_LIMIT seconds of those the
+# release is left on trial for the next run of this script.
+: "${VERIFY_INTERVAL:=30}"
+: "${VERIFY_FAILS:=20}"
+: "${VERIFY_LIMIT:=3600}"
+# The agent can spend its whole start timeout pulling an image, and a release is not applied under it.
+: "${AGENT_WAIT:=1500}"
+: "${INSTALLED_ROOT:=}"
+
+RELEASES=$STATE_DIR/releases
+CURRENT=$RELEASES/current
+PENDING=$RELEASES/pending
+FAILED=$RELEASES/failed
+NAME=openwaters-receiver.tar.gz
+
+log() { echo "openwaters-update: $*" >&2; }
+
+fetch() {
+  curl --silent --show-error --fail --location --max-time "$2" --max-filesize 104857600 --output "$3" "${4:-$RELEASE_URL}/$1"
+}
+
+# Prints the version of the latest release, at the address given or the configured one.
+latest() {
+  local file version
+  file=$(mktemp)
+  if ! fetch version 30 "$file" "${1:-}" 2>/dev/null; then
+    rm -f "$file"
+    return 1
+  fi
+  version=$(head -c 64 "$file" | head -n 1 | tr -d '\r')
+  rm -f "$file"
+  [[ $version =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+  echo "$version"
+}
+
+# A version starts with the time of the commit it was built from and how many commits lead to it, as
+# release/build.sh writes them: 20260107093000.412-abc1234. Prints the time padded to fourteen digits, so a
+# date compares with a date and time, then the count, which is 0 for a version that has none.
+version_order() {
+  [[ $1 =~ ^([0-9]{8,14})(\.([0-9]{1,9}))?([.-].*)?$ ]] || return 1
+  echo "$(printf '%s%0*d' "${BASH_REMATCH[1]}" $((14 - ${#BASH_REMATCH[1]})) 0 | cut -c1-14) $((10#${BASH_REMATCH[3]:-0}))"
+}
+
+# Whether the release named first is later than the one named second. A device never goes back to an older
+# release: a card flashed from a newer image keeps its own files. The count orders two commits made in the
+# same second.
+newer() {
+  local a b
+  a=$(version_order "$1") || return 1
+  b=$(version_order "$2") || return 0
+  [ "${a% *}" -gt "${b% *}" ] || { [ "${a% *}" -eq "${b% *}" ] && [ "${a#* }" -gt "${b#* }" ]; }
+}
+
+# The agent and start over hold this lock while they work, so a release is never applied under them.
+agent_lock() {
+  exec 8>"$STATE_DIR/.lock"
+  flock --timeout "$AGENT_WAIT" 8
+}
+agent_unlock() { flock --unlock 8; }
+
+# Puts the last confirmed release back and sets the failed one aside for good. The release stays on trial,
+# marked as being undone, until the one before it is back: a run that could not put it back, or stopped
+# halfway, leaves the next run to.
+undo() {
+  local version result=0
+  version=$(cat "$PENDING/version" 2>/dev/null || echo unknown)
+  [ -s "$PENDING/undo" ] || echo "$1" >"$PENDING/undo"
+  grep -qxF "$version" "$FAILED" 2>/dev/null || echo "$version" >>"$FAILED"
+  sync
+  if [ ! -f "$CURRENT/apply.sh" ]; then
+    log "release $version did not come up: $1. The device holds no earlier release to go back to"
+    rm -rf "$PENDING"
+    return 0
+  fi
+  if agent_lock; then
+    bash "$CURRENT/apply.sh" || result=$?
+    agent_unlock || true
+  else
+    result=1
+  fi
+  if [ "$result" != 0 ]; then
+    log "release $version did not come up: $1. Could not go back to release $(cat "$CURRENT/version" 2>/dev/null) yet, trying again on the next run"
+    return 0
+  fi
+  log "release $version did not come up: $1. Went back to release $(cat "$CURRENT/version" 2>/dev/null)"
+  rm -rf "$PENDING"
+}
+
+# The address a configuration file gives for releases. Read by a shell of its own, so nothing else in the
+# file reaches this run.
+url_in() {
+  [ -r "$1" ] || return 1
+  bash -c 'RELEASE_URL=$1; . "$2" 2>/dev/null; echo "${RELEASE_URL%/}"' _ "$DEFAULT_URL" "$1"
+}
+
+# A release replaces the file that says where releases are, so one with a wrong address would be the last
+# the device ever installs. Passes when the device can find a release at the address that file gives now,
+# fails when it cannot and the address from before the release can, and returns 75 when neither can, which
+# is a device that is offline. The address from before is the one this run started with, or after a restart
+# the one in the confirmed release.
+can_update() {
+  local now before
+  now=$(url_in "$CONF") || now=$DEFAULT_URL
+  [ -n "$now" ] || return 0
+  latest "$now" >/dev/null 2>&1 && return 0
+  for before in "$RELEASE_URL" "$(url_in "$CURRENT/rootfs/etc/openwaters/agent.conf" || true)"; do
+    [ -n "$before" ] && [ "$before" != "$now" ] || continue
+    if latest "$before" >/dev/null 2>&1; then
+      log "the device cannot find a release at $now, and can at $before"
+      return 1
+    fi
+  done
+  return 75
+}
+
+confirm() {
+  local version
+  version=$(cat "$PENDING/version")
+  rm -rf "$CURRENT.old"
+  [ ! -e "$CURRENT" ] || mv "$CURRENT" "$CURRENT.old"
+  mv "$PENDING" "$CURRENT"
+  rm -rf "$CURRENT.old"
+  sync
+  log "release $version is working"
+}
+
+# Runs the release's own check until it passes or has failed often enough.
+judge() {
+  local fails=0 result start=$SECONDS
+  while :; do
+    result=0
+    bash "$PENDING/verify" || result=$?
+    if [ "$result" = 0 ]; then
+      can_update || result=$?
+    fi
+    case $result in
+    0)
+      confirm
+      return 0
+      ;;
+    75) ;;
+    *)
+      fails=$((fails + 1))
+      if [ "$fails" -ge "$VERIFY_FAILS" ]; then
+        undo "its check failed $fails times"
+        return 0
+      fi
+      ;;
+    esac
+    if [ $((SECONDS - start)) -ge "$VERIFY_LIMIT" ]; then
+      log "release $(cat "$PENDING/version" 2>/dev/null) cannot be judged yet, leaving it on trial"
+      return 0
+    fi
+    sleep "$VERIFY_INTERVAL"
+  done
+}
+
+# The confirmed release's updater replaces this one once it has shown it can still find a release. One that
+# cannot would leave the device on that release for good.
+promote_updater() {
+  local f same=1
+  [ -f "$CURRENT/rootfs/usr/local/sbin/openwaters-update" ] || return 0
+  for f in usr/local/sbin/openwaters-update etc/systemd/system/openwaters-update.service etc/systemd/system/openwaters-update.timer; do
+    cmp -s "$CURRENT/rootfs/$f" "$INSTALLED_ROOT/$f" || same=
+  done
+  [ -z "$same" ] || return 0
+  [ -n "$RELEASE_URL" ] || return 0
+  if ! bash -n "$CURRENT/rootfs/usr/local/sbin/openwaters-update" 2>/dev/null ||
+    ! OPENWATERS_CONF=$CONF bash "$CURRENT/rootfs/usr/local/sbin/openwaters-update" --latest >/dev/null 2>&1; then
+    # Offline is the usual reason, and the next run tries again.
+    latest >/dev/null 2>&1 && log "the updater in release $(cat "$CURRENT/version" 2>/dev/null) cannot find a release, keeping this one"
+    return 0
+  fi
+  if agent_lock && bash "$CURRENT/apply.sh" --all; then
+    log "installed the updater from release $(cat "$CURRENT/version" 2>/dev/null)"
+  else
+    log "could not install the updater from release $(cat "$CURRENT/version" 2>/dev/null)"
+  fi
+  agent_unlock || true
+}
+
+install_latest() {
+  local version want have result=0
+  [ -n "$RELEASE_URL" ] || return 0
+  if ! version=$(latest); then
+    log "could not ask for the latest release"
+    return 0
+  fi
+  newer "$version" "$(cat "$VERSION_FILE" 2>/dev/null || true)" || return 0
+  ! grep -qxF "$version" "$FAILED" 2>/dev/null || return 0
+
+  rm -rf "$RELEASES/download"
+  mkdir -p "$RELEASES/download/bundle"
+  if ! fetch "$NAME" 900 "$RELEASES/download/$NAME" 2>/dev/null || ! fetch "$NAME.sha256" 30 "$RELEASES/download/sha256" 2>/dev/null; then
+    rm -rf "$RELEASES/download"
+    log "could not download release $version, trying again on the next run"
+    return 0
+  fi
+  want=$(cut -d' ' -f1 "$RELEASES/download/sha256")
+  have=$(sha256sum "$RELEASES/download/$NAME" | cut -d' ' -f1)
+  # A release being published can show its files out of step for a moment, so this is tried again.
+  if [ "$want" != "$have" ] || ! tar -xzf "$RELEASES/download/$NAME" -C "$RELEASES/download/bundle" --no-same-owner 2>/dev/null ||
+    [ "$(cat "$RELEASES/download/bundle/version" 2>/dev/null)" != "$version" ]; then
+    rm -rf "$RELEASES/download"
+    log "the download of release $version does not match its checksum or its version, trying again on the next run"
+    return 0
+  fi
+  if ! bash -n "$RELEASES/download/bundle/apply.sh" 2>/dev/null || ! bash -n "$RELEASES/download/bundle/verify" 2>/dev/null ||
+    [ ! -d "$RELEASES/download/bundle/rootfs" ]; then
+    rm -rf "$RELEASES/download"
+    echo "$version" >>"$FAILED"
+    log "release $version is not a bundle this device can install"
+    return 0
+  fi
+  if ! agent_lock; then
+    rm -rf "$RELEASES/download"
+    log "the agent is busy, trying release $version again on the next run"
+    return 0
+  fi
+  # From here the release is on trial: a run that stops, for any reason, is picked up by the next one.
+  mv "$RELEASES/download/bundle" "$PENDING"
+  rm -rf "$RELEASES/download"
+  sync
+  log "installing release $version"
+  apply_pending
+}
+
+# Runs the apply.sh of the release on trial, with the agent's lock held, and judges the release.
+apply_pending() {
+  local version result=0
+  version=$(cat "$PENDING/version" 2>/dev/null || echo unknown)
+  bash "$PENDING/apply.sh" || result=$?
+  agent_unlock || true
+  case $result in
+  0)
+    touch "$PENDING/applied"
+    sync
+    judge
+    ;;
+  75)
+    # A package could not be installed and nothing else was changed.
+    rm -rf "$PENDING"
+    log "release $version needs a package that could not be installed, trying again on the next run"
+    ;;
+  *) undo "apply.sh stopped with $result" ;;
+  esac
+}
+
+# Picks up a release an earlier run left on trial.
+resume() {
+  local version latest_version
+  version=$(cat "$PENDING/version" 2>/dev/null || echo unknown)
+  if [ -s "$PENDING/undo" ]; then
+    undo "$(head -n 1 "$PENDING/undo")"
+    return 0
+  fi
+  if [ ! -e "$PENDING/applied" ]; then
+    # The run that was installing it stopped before apply.sh finished, and apply.sh can be run again.
+    if ! agent_lock; then
+      log "the agent is busy, finishing the install of release $version on the next run"
+      return 0
+    fi
+    log "finishing the install of release $version"
+    apply_pending
+    return 0
+  fi
+  judge
+  [ -d "$PENDING" ] || return 0
+  # Still not judged. A later release replaces it, so one that can never be judged does not hold the
+  # device on it for good.
+  latest_version=$(latest) || return 0
+  if newer "$latest_version" "$version"; then
+    undo "release $latest_version replaces it before it could be judged"
+  fi
+}
+
+if [ "${1:-}" = --latest ]; then
+  latest
+  exit
+fi
+
+if [ "$(id -u)" != 0 ]; then
+  log "must run as root"
+  exit 1
+fi
+mkdir -p "$RELEASES"
+exec 7>"$RELEASES/.lock"
+flock --nonblock 7 || exit 0
+
+# A release left on trial by a run that stopped, such as at a power cut, comes before anything else.
+if [ -d "$PENDING" ]; then
+  resume
+fi
+[ -d "$PENDING" ] || install_latest
+# Last, so a release confirmed by this run brings its updater in the same run.
+[ -d "$PENDING" ] || promote_updater || true

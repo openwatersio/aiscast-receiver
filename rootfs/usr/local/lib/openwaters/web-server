@@ -1,24 +1,189 @@
 #!/usr/bin/env python3
-"""Serves the status page on the local network.
+"""Serves the status and settings pages on the local network.
 
-The page is static files plus one action, start over. This server runs
-unprivileged: it cannot change anything itself, and for start over it only
-leaves a request file that a root service picks up. It has no route that
-reads or changes Wi-Fi settings, which are entered only on the setup access
-point.
+The pages are static files plus four actions: reset, saving the settings,
+saving the Wi-Fi country, and moving to another Wi-Fi network. This server runs unprivileged: it
+cannot change anything itself. For each action it checks the request and
+leaves a request file that a root service picks up and applies.
+
+With OPENWATERS_WEB_SETUP=1 it runs beside wifi-connect while the setup
+access point is up, and takes only the Wi-Fi country from the setup page,
+only from a phone on the access point's network (OPENWATERS_SETUP_NET).
+wifi-connect serves that page on port 80, so the request comes from another
+origin.
 """
 
 import http.server
 import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
+import time
 
 UI_DIR = os.environ.get("OPENWATERS_UI_DIR", "/run/openwaters/ui")
 REQUEST_DIR = os.environ.get("OPENWATERS_REQUEST_DIR", "/run/openwaters-web")
+# Seconds a Wi-Fi request can wait to be taken, the same as openwaters-wifi allows.
+WIFI_PENDING = 120
 PORT = int(os.environ.get("OPENWATERS_WEB_PORT", "80"))
+SETUP = os.environ.get("OPENWATERS_WEB_SETUP") == "1"
+# The network wifi-connect gives the phones on its access point.
+SETUP_NET = ipaddress.ip_network(os.environ.get("OPENWATERS_SETUP_NET", "192.168.42.0/24"))
+
+SETTINGS_LIMIT = 32 * 1024
+# What openwaters-settings accepts in a settings file.
+SETTINGS_FILE_LIMIT = 65536
+MAX_OUTPUTS = 8
+WIFI_LIMIT = 1024
+COUNTRY_LIMIT = 16
+HOSTNAME = re.compile(r"[A-Za-z0-9.-]{1,253}")
+CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _number(value):
+    # bool is a subclass of int in Python, but true is not a gain or an offset.
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _not_json(name):
+    raise ValueError(name)
+
+
+def _host(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 253:
+        return False
+    try:
+        ipaddress.ip_address(value)
+        # An address with a zone, such as fe80::1%wlan0, names an interface on some other machine.
+        return "%" not in value
+    except ValueError:
+        pass
+    return HOSTNAME.fullmatch(value) is not None and not value.startswith(("-", "."))
+
+
+def clean_settings(body):
+    """Checks settings sent by the settings page and returns them complete.
+
+    Raises ValueError with a sentence the host can act on for the first
+    problem found. Missing keys take their defaults.
+    """
+    if not isinstance(body, dict):
+        raise ValueError("The settings must be a JSON object.")
+    unknown = set(body) - {"name", "wifi_country", "receiver", "outputs"}
+    if unknown:
+        raise ValueError(f"Unknown setting: {sorted(unknown)[0]}.")
+
+    name = body.get("name", "")
+    if name is None:
+        name = ""
+    if not isinstance(name, str):
+        raise ValueError("The station name must be text.")
+    name = name.strip()
+    if len(name) > 64:
+        raise ValueError("The station name can be at most 64 characters.")
+    if CONTROL.search(name):
+        raise ValueError("The station name must be on one line, without special characters.")
+
+    country = body.get("wifi_country", "")
+    if country is None:
+        country = ""
+    if not isinstance(country, str) or not (
+        country == "" or re.fullmatch("[A-Z]{2}", country)
+    ):
+        raise ValueError("The Wi-Fi country must be a two-letter country code, or not set.")
+
+    receiver = body.get("receiver", {})
+    if receiver is None:
+        receiver = {}
+    if not isinstance(receiver, dict):
+        raise ValueError("The receiver settings must be a JSON object.")
+    unknown = set(receiver) - {"gain", "ppm", "bias_tee", "config"}
+    if unknown:
+        raise ValueError(f"Unknown receiver setting: {sorted(unknown)[0]}.")
+    gain = receiver.get("gain")
+    if not (gain is None or gain == "auto" or (_number(gain) and 0 <= gain <= 50)):
+        raise ValueError("The gain must be automatic, the default, or a number from 0 to 50.")
+    ppm = receiver.get("ppm")
+    if not (ppm is None or (isinstance(ppm, int) and not isinstance(ppm, bool) and -200 <= ppm <= 200)):
+        raise ValueError("The frequency correction must be a whole number from -200 to 200, or empty.")
+    bias_tee = receiver.get("bias_tee", False)
+    if not isinstance(bias_tee, bool):
+        raise ValueError("Bias tee power must be on or off.")
+    config = receiver.get("config")
+    if not (config is None or isinstance(config, (dict, list))):
+        raise ValueError("The advanced receiver configuration must be a JSON object or list, or empty.")
+
+    outputs = body.get("outputs", [])
+    if outputs is None:
+        outputs = []
+    if not isinstance(outputs, list):
+        raise ValueError("The additional destinations must be a list.")
+    if len(outputs) > MAX_OUTPUTS:
+        raise ValueError(f"You can add at most {MAX_OUTPUTS} additional destinations.")
+    cleaned = []
+    for i, out in enumerate(outputs, 1):
+        if not isinstance(out, dict) or set(out) != {"type", "host", "port"}:
+            raise ValueError(f"Destination {i} needs a type, a host and a port.")
+        if out["type"] not in ("udp", "tcp"):
+            raise ValueError(f"Destination {i} must use UDP or TCP.")
+        if not _host(out["host"]):
+            raise ValueError(f"Destination {i} needs a valid host name or address.")
+        port = out["port"]
+        if not (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535):
+            raise ValueError(f"Destination {i} needs a port from 1 to 65535.")
+        cleaned.append({"type": out["type"], "host": out["host"], "port": port})
+
+    return {
+        "name": name,
+        "wifi_country": country,
+        "receiver": {"gain": gain, "ppm": ppm, "bias_tee": bias_tee, "config": config},
+        "outputs": cleaned,
+    }
+
+
+def clean_wifi(body):
+    """Checks a Wi-Fi network sent by the settings page.
+
+    Raises ValueError with a sentence the host can act on for the first
+    problem found. Never puts the password in the sentence.
+    """
+    if not isinstance(body, dict) or set(body) != {"ssid", "password"}:
+        raise ValueError("The network could not be read. Reload the page and try again.")
+    ssid, password = body["ssid"], body["password"]
+    if not isinstance(ssid, str) or ssid == "":
+        raise ValueError("Enter the network name.")
+    if CONTROL.search(ssid):
+        raise ValueError("The network name must be on one line, without special characters.")
+    try:
+        size = len(ssid.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise ValueError("The network name has a character that cannot be used.") from None
+    if size > 32:
+        raise ValueError("That network name is too long. Wi-Fi network names are at most 32 characters.")
+    # WPA takes a passphrase of 8 to 63 printable ASCII characters, or the key itself as 64 hex digits.
+    if not isinstance(password, str) or not (
+        password == ""
+        or re.fullmatch(r"[\x20-\x7e]{8,63}", password)
+        or re.fullmatch(r"[0-9A-Fa-f]{64}", password)
+    ):
+        raise ValueError(
+            "Wi-Fi passwords are 8 to 63 characters, using letters without accents, numbers, spaces and symbols. Check the password."
+        )
+    return {"ssid": ssid, "password": password}
+
+
+def setup_client(address):
+    """Whether a peer address is a phone on the setup access point, or this device."""
+    try:
+        ip = ipaddress.ip_address(address.split("%", 1)[0])
+    except ValueError:
+        return False
+    # The server listens on IPv6, so an IPv4 peer arrives as ::ffff:a.b.c.d.
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or (ip.version == SETUP_NET.version and ip in SETUP_NET)
 
 
 def own_host(host):
@@ -46,7 +211,9 @@ def own_host(host):
         return True
     stem, dot, rest = host.partition(".")
     base, dash, n = stem.rpartition("-")
-    if stem != name and not (base == name and n.isdigit()):
+    # In Tailscale the device is named after its station: the name, a dash and four hex digits.
+    tailscale = rest.endswith(".ts.net") and base == name and re.fullmatch("[0-9a-f]{4}", n)
+    if stem != name and not (base == name and n.isdigit()) and not tailscale:
         return False
     # Names a home router or Tailscale gives the device. A page on another
     # site cannot point a name under these at an address of its choosing.
@@ -60,11 +227,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=UI_DIR, **kwargs)
 
+    def setup_refused(self):
+        """In setup mode, refuses a client that is not on the access point."""
+        # The device can be on a wired network while its access point is up,
+        # and nobody there should set its country.
+        if SETUP and not setup_client(self.client_address[0]):
+            self.send_error(403)
+            return True
+        return False
+
     def allowed(self):
+        # The setup instance serves no files: wifi-connect serves the page.
+        if SETUP:
+            if not self.setup_refused():
+                self.send_error(404)
+            return False
         if not own_host(self.headers.get("Host")):
             self.send_error(421)
             return False
         path = self.path.split("?", 1)[0]
+        if path in ("/settings", "/settings.html"):
+            self.path = "/settings.html"
+            return True
         if path in ("/", "/index.html") or path.startswith("/static/"):
             return True
         self.send_error(404)
@@ -79,52 +263,195 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             super().do_HEAD()
 
     def do_POST(self):
+        if SETUP:
+            if self.setup_refused():
+                return
+            if self.path == "/wifi-country":
+                self.setup_country()
+            else:
+                self.send_error(404)
+            return
         if not own_host(self.headers.get("Host")):
             self.send_error(421)
             return
-        if self.path != "/start-over":
+        if self.path not in ("/start-over", "/settings", "/wifi", "/wifi-country"):
             self.send_error(404)
             return
-        # A browser names the page a request comes from, and this action is
-        # only for this device's own page.
-        origin = self.headers.get("Origin")
-        if origin is not None and origin != "http://" + self.headers.get("Host", ""):
+        if not self.trusted_post():
             self.send_error(403)
             return
+        if self.path == "/start-over":
+            self.start_over()
+        elif self.path == "/wifi":
+            self.change_wifi()
+        elif self.path == "/wifi-country":
+            self.save_country()
+        else:
+            self.save_settings()
+
+    def do_OPTIONS(self):
+        # Only the setup instance answers a preflight. The local network's
+        # actions rely on a browser never getting one answered.
+        if not SETUP:
+            self.send_error(501)
+            return
+        if self.setup_refused():
+            return
+        if self.path != "/wifi-country":
+            self.send_error(404)
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "POST")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def trusted_post(self):
+        """Whether a POST comes from this device's own page."""
+        # A browser names the page a request comes from, and these actions
+        # are only for this device's own page.
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != "http://" + self.headers.get("Host", ""):
+            return False
         # A page on another site can make a visitor's browser post here, but
         # not with this header or content type unless this server allows it
         # in a preflight, which it never answers.
-        if self.headers.get("X-Openwaters-Request") != "1" or not self.headers.get(
+        return self.headers.get("X-Openwaters-Request") == "1" and self.headers.get(
             "Content-Type", ""
-        ).startswith("application/json"):
-            self.send_error(403)
-            return
+        ).startswith("application/json")
+
+    def read_body(self, limit):
+        length = int(self.headers.get("Content-Length", "0"))
+        # A body a little too long is still read, because closing a
+        # connection with a request left unread can cut off the reply.
+        body = self.rfile.read(length) if 0 < length <= limit + 65536 else b""
+        if not 0 < length <= limit:
+            raise ValueError
+        return body
+
+    def read_json(self, limit):
+        # NaN and Infinity are not JSON, and what reads the request file refuses them.
+        return json.loads(self.read_body(limit), parse_constant=_not_json)
+
+    def leave_request(self, name, content):
+        # Each request is written under its own name and renamed into
+        # place, so two at once cannot share a half-written file.
+        fd, tmp = tempfile.mkstemp(dir=REQUEST_DIR, prefix="." + name + ".")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+        os.replace(tmp, os.path.join(REQUEST_DIR, name))
+
+    def reply_json(self, code, body):
+        data = (json.dumps(body, separators=(",", ":")) + "\n").encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def start_over(self):
+        # Only an explicit true makes a new station. A page loaded before
+        # the reset made a new station every time still sends false, and
+        # that must keep meaning forget Wi-Fi and keep the station.
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 1024:
-                raise ValueError
-            body = json.loads(self.rfile.read(length))
-            identity = body.get("identity") is True
+            identity = self.read_json(1024).get("identity") is True
         except (ValueError, AttributeError):
             self.send_error(400)
             return
-        # Each request is written under its own name and renamed into
-        # place, so two at once cannot share a half-written file.
-        fd, tmp = tempfile.mkstemp(dir=REQUEST_DIR, prefix=".start-over.")
-        with os.fdopen(fd, "w") as f:
-            f.write("identity" if identity else "settings")
-        os.replace(tmp, os.path.join(REQUEST_DIR, "start-over"))
-        print(f"start over requested, identity={identity}", file=sys.stderr, flush=True)
-        self.send_response(202)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(b'{"accepted":true}\n')
+        self.leave_request("start-over", "identity" if identity else "settings")
+        print(f"reset requested, identity={identity}", file=sys.stderr, flush=True)
+        self.reply_json(202, {"accepted": True})
+
+    def change_wifi(self):
+        try:
+            body = self.read_json(WIFI_LIMIT)
+        except ValueError:
+            self.reply_json(400, {"error": "The network could not be read. Reload the page and try again."})
+            return
+        try:
+            wifi = clean_wifi(body)
+        except ValueError as e:
+            self.reply_json(400, {"error": str(e)})
+            return
+        # A request waits where it is while the receiver is busy, and the
+        # page that sent it waits for its result. Another would replace it
+        # unseen. One left for minutes was never taken.
+        try:
+            waiting = time.time() - os.stat(os.path.join(REQUEST_DIR, "wifi")).st_mtime < WIFI_PENDING
+        except OSError:
+            waiting = False
+        if waiting:
+            self.reply_json(409, {"error": "The receiver is still working on the last network. Wait a minute and try again."})
+            return
+        self.leave_request("wifi", json.dumps(wifi, separators=(",", ":"), ensure_ascii=False))
+        # The password is never logged.
+        print("wifi change requested", file=sys.stderr, flush=True)
+        self.reply_json(202, {"accepted": True})
+
+    def save_country(self):
+        try:
+            body = self.read_json(1024)
+        except ValueError:
+            self.reply_json(400, {"error": "The country could not be read. Reload the page and try again."})
+            return
+        country = body.get("wifi_country") if isinstance(body, dict) and set(body) == {"wifi_country"} else None
+        if not isinstance(country, str) or not re.fullmatch("[A-Z]{2}", country):
+            self.reply_json(400, {"error": "Choose a country from the list."})
+            return
+        self.leave_request("settings-country", country)
+        print("wifi country requested", file=sys.stderr, flush=True)
+        self.reply_json(202, {"accepted": True})
+
+    def setup_country(self):
+        # The setup page is served by wifi-connect, so this request comes from
+        # another origin and with whatever name the phone used: on the access
+        # point every name leads here. A country is all it can set.
+        try:
+            country = self.read_body(COUNTRY_LIMIT).decode("ascii").strip()
+        except ValueError:
+            country = ""
+        if not re.fullmatch("[A-Z]{2}", country):
+            self.send_error(400)
+            return
+        self.leave_request("settings-country", country)
+        print("wifi country requested", file=sys.stderr, flush=True)
+        self.reply_json(202, {"accepted": True})
+
+    def save_settings(self):
+        try:
+            body = self.read_json(SETTINGS_LIMIT)
+        except ValueError:
+            self.reply_json(400, {"error": "The settings could not be read. Reload the page and try again."})
+            return
+        try:
+            settings = clean_settings(body)
+        except ValueError as e:
+            self.reply_json(400, {"error": str(e)})
+            return
+        # Written as it was sent, not with every character outside ASCII spelled out, so the file stays
+        # within the size the service that picks it up accepts.
+        try:
+            # A number too large to hold, or half of a character pair, cannot be written as JSON.
+            content = json.dumps(settings, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+            size = len(content.encode())
+        except ValueError:
+            self.reply_json(400, {"error": "The settings hold a value that cannot be saved. Check the receiver configuration."})
+            return
+        if size > SETTINGS_FILE_LIMIT:
+            self.reply_json(400, {"error": "The settings are too long. Shorten the receiver configuration."})
+            return
+        self.leave_request("settings", content)
+        print("settings change requested", file=sys.stderr, flush=True)
+        self.reply_json(202, {"accepted": True})
 
     def end_headers(self):
         # The status file changes every minute and the page polls it.
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'")
+        if SETUP:
+            # The setup page is on wifi-connect's port, another origin.
+            self.send_header("Access-Control-Allow-Origin", "*")
         super().end_headers()
 
     def log_message(self, format, *args):

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Says whether the device is healthy under this release. The updater runs it after apply.sh and puts the
+# release before back when it keeps failing, so this is where a release states what it needs to be true.
+#
+# Exits 0 when the device is healthy, 75 when it cannot be judged yet because the agent is busy or is waiting
+# for something outside the device, and anything else when it is not healthy. It asks only the device, never
+# the internet, so an outage does not fail a release.
+set -uo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${DOCKER:=docker}"
+: "${VERSION_FILE:=/etc/openwaters/version}"
+: "${CATCHER_STATS_URL:=http://127.0.0.1:8100/api/stat.json}"
+: "${STATUS_URL:=http://127.0.0.1}"
+: "${HEALTHY_AFTER:=60}"
+
+fail() { echo "verify: $*" >&2; exit 1; }
+later() { echo "verify: $*" >&2; exit 75; }
+
+[ "$(cat "$VERSION_FILE" 2>/dev/null)" = "$(cat "$HERE/version")" ] || fail "the device is not running release $(cat "$HERE/version")"
+
+while read -r unit; do
+  systemctl is-enabled --quiet "$unit" || fail "$unit is not enabled"
+  ! systemctl is-failed --quiet "$unit" || fail "$unit failed"
+done < <(grep -v -e '^#' -e '^$' "$HERE/units")
+
+# A device Open Waters could reach must still be reachable: a release with the wrong tailnet name would have
+# the agent turn remote support off. This comes before the checks that can say "not yet", so a
+# lost login is never left waiting on them.
+if [ -e "$HERE/before-joined" ] && [ ! -e "$STATE_DIR/tailscale.joined" ]; then
+  fail "the device was joined to remote support before this release and is not now"
+fi
+
+# The agent of this release must have finished a run. A first image pull on a slow link can take many
+# minutes, and a run that stopped for the clock, aiscast or a download says nothing about the release.
+if [ "$(systemctl show openwaters-agent.service --property ActiveState --value 2>/dev/null)" = activating ]; then
+  later "the agent is running"
+fi
+case $(cat "$RUN_DIR/agent-state" 2>/dev/null) in
+ok) ;;
+waiting) later "the agent is waiting for something outside the device" ;;
+*) fail "the agent has not finished a run" ;;
+esac
+
+# A receiver that was working must still be working, on the image this release pins. A device with no
+# receiver plugged in has a container that keeps restarting, before and after.
+read -r status image started < <("$DOCKER" inspect --format '{{.State.Status}} {{.Config.Image}} {{.State.StartedAt}}' ais-catcher 2>/dev/null)
+case ${status:-} in
+running | restarting) ;;
+*) fail "AIS-catcher has no container" ;;
+esac
+if [ "$(cat "$HERE/before" 2>/dev/null)" = running ]; then
+  [ "$image" = "${AIS_CATCHER_IMAGE:-}" ] || fail "AIS-catcher is not running the image this release pins"
+  [ "$status" = running ] || fail "AIS-catcher was up before this release and is not now"
+  started=$(date -d "$started" +%s 2>/dev/null) || fail "AIS-catcher's start time is unreadable"
+  [ $(($(date +%s) - started)) -ge "$HEALTHY_AFTER" ] || fail "AIS-catcher has not stayed up yet"
+  curl --silent --fail --max-time 5 --output /dev/null "$CATCHER_STATS_URL" || fail "AIS-catcher's web server does not answer"
+fi
+
+# While the setup access point is up, another program serves the pages and this one is stopped on purpose.
+if [ ! -e "$RUN_DIR/setup" ]; then
+  curl --silent --fail --max-time 5 "$STATUS_URL/static/status.json" | jq -e '.updated' >/dev/null 2>&1 || fail "the status page does not answer"
+  curl --silent --fail --max-time 5 --output /dev/null "$STATUS_URL/settings" || fail "the settings page does not answer"
+fi

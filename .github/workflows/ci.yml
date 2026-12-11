@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The release's version counts the commits.
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: openwatersio/aiscast
+          path: .aiscast
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: .aiscast/server/go.mod
+          cache-dependency-path: .aiscast/server/go.sum
+      - name: Lint
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q shellcheck
+          shellcheck rootfs/usr/local/sbin/openwaters-* release/*.sh release/verify bin/new-station test/*.sh test/stubs/* image/build.sh image/layer/openwaters-receiver.d/hooks/cleanup90-resolv-conf image/layer/openwaters-receiver.d/hooks/late/customize90-openwaters image/layer/openwaters-receiver.d/customize.overlay/usr/libexec/openwaters/expand-rootfs
+          python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' rootfs/usr/local/lib/openwaters/web-server
+      # As root: the scripts under test run as root in a container and leave files only root can read in
+      # the directories the tests share with it.
+      - name: Agent
+        run: sudo env "PATH=$PATH" "AISCAST_SRC=$PWD/.aiscast" test/e2e.sh
+      - name: Settings
+        run: sudo env "PATH=$PATH" "AISCAST_SRC=$PWD/.aiscast" test/settings.sh
+      - name: Setup and status pages
+        run: sudo env "PATH=$PATH" test/setup.sh
+      - name: Wi-Fi
+        run: sudo env "PATH=$PATH" test/wifi.sh
+      - name: Updates
+        run: sudo env "PATH=$PATH" test/update.sh
+      - name: Build the release bundle
+        run: |
+          release/build.sh out
+          # The form a device orders releases by: the commit's time, then the count of commits.
+          grep -qE '^[0-9]{14}\.[1-9][0-9]*-[0-9a-f]+$' out/version || { echo "unexpected version $(cat out/version)"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            out/version
+            out/openwaters-receiver.tar.gz
+            out/openwaters-receiver.tar.gz.sha256

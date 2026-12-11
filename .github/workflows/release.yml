@@ -1,0 +1,51 @@
+name: Release
+
+# Publishing a GitHub release is the deploy: every receiver installs the latest release within a day.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          fetch-depth: 0
+          # The build runs the tagged tree's own script, which gets no credential for this repository.
+          persist-credentials: false
+      - name: Check the release is a commit on main
+        run: git merge-base --is-ancestor HEAD origin/main
+      - name: Build the release bundle
+        run: release/build.sh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            out/version
+            out/openwaters-receiver.tar.gz
+            out/openwaters-receiver.tar.gz.sha256
+
+  publish:
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: Attach the bundle to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        # The version goes last: a device asks for it first, and it must not name a bundle that is not there yet.
+        run: |
+          gh release upload "$TAG" out/openwaters-receiver.tar.gz out/openwaters-receiver.tar.gz.sha256 --clobber
+          gh release upload "$TAG" out/version --clobber

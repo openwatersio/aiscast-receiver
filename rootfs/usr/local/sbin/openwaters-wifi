@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# Saves a Wi-Fi network the settings page asked for, and joins it when it is in range. The device is
+# reached over the network it is on, so a network that cannot be joined must not cost it that one: the
+# saved connections stay, and the device goes back to the one it was on.
+#
+#   openwaters-wifi --request FILE   take the request the settings page left: {"ssid": ..., "password": ...}
+set -uo pipefail
+
+CONF=${OPENWATERS_CONF:-/etc/openwaters/agent.conf}
+# shellcheck source=/dev/null
+[ -r "$CONF" ] && . "$CONF"
+: "${STATE_DIR:=/var/lib/openwaters}"
+: "${RUN_DIR:=/run/openwaters}"
+: "${NM_CONNECTIONS_DIR:=/etc/NetworkManager/system-connections}"
+# How long NetworkManager gets to join the network.
+: "${JOIN_WAIT:=45}"
+# Anyone on the local network can save a network, and each is a file on the card.
+: "${MAX_SAVED:=12}"
+# A request is acted on soon after it is made or not at all. One left behind, by a release that was undone
+# before its service took it, must not move the device days later.
+: "${REQUEST_AGE:=120}"
+
+log() { echo "openwaters-wifi: $*" >&2; }
+
+if [ "$(id -u)" != 0 ]; then
+  log "must run as root"
+  exit 1
+fi
+if [ "${1:-}" != --request ] || [ -z "${2:-}" ]; then
+  echo "usage: openwaters-wifi --request FILE" >&2
+  exit 2
+fi
+
+mkdir -p "$RUN_DIR" "$STATE_DIR"
+request=$2
+taken=$RUN_DIR/wifi.taken
+ssid=
+password=
+# Takes the request by renaming it, so one that arrives while this one runs is a new file and starts a new
+# run. Returns 1 when there is none to take.
+take() {
+  mv "$request" "$taken" 2>/dev/null || return 1
+  # A plain file only: a link the web server's user left would have root read what it points at.
+  if [ -f "$taken" ] && [ ! -L "$taken" ]; then
+    ssid=$(jq -r '.ssid | strings' "$taken" 2>/dev/null)
+    password=$(jq -r '.password | strings' "$taken" 2>/dev/null)
+  fi
+  rm -f "$taken"
+}
+
+# What happened, for the settings page. The time tells one try from the next.
+record() {
+  jq -cn --arg time "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" --argjson ok "$1" --arg ssid "$ssid" --arg message "$2" \
+    '{time: $time, ok: $ok, ssid: $ssid, message: $message}' >"$STATE_DIR/last-wifi.json.new" &&
+    mv "$STATE_DIR/last-wifi.json.new" "$STATE_DIR/last-wifi.json"
+  openwaters-settings --publish || true
+  openwaters-status || true
+}
+
+# Its age is taken before the wait for the lock, which is not the request's doing.
+age=$(($(date +%s) - $(stat -c %Y "$request" 2>/dev/null || date +%s)))
+if [ "$age" -gt "$REQUEST_AGE" ]; then
+  take || exit 0
+  log "dropped a request that waited $age seconds"
+  [ -z "$ssid" ] || record false "The receiver did not save $ssid in time. Try again."
+  exit 0
+fi
+# The lock the agent and reset work under. The request stays where it is until the lock is held: a reset
+# forgets every saved network, and removes a request that is waiting so it is not saved after it.
+exec 8>"$STATE_DIR/.lock"
+if ! flock --timeout "${LOCK_WAIT:-300}" 8; then
+  take || exit 0
+  log "the receiver is busy, the network was not saved"
+  [ -z "$ssid" ] || record false "The receiver is busy and did not save $ssid. Try again in a few minutes."
+  exit 0
+fi
+take || exit 0
+
+# The web server checks the same, and this script is what root trusts.
+bytes=$(printf %s "$ssid" | wc -c)
+if [ "$bytes" -lt 1 ] || [ "$bytes" -gt 32 ] || [[ $ssid == *[[:cntrl:]]* ]]; then
+  log "the request has no usable network name"
+  exit 0
+fi
+if [ -n "$password" ] && ! [[ $password =~ ^[\ -~]{8,63}$ || $password =~ ^[0-9A-Fa-f]{64}$ ]]; then
+  log "the request's password is not one a Wi-Fi network can have"
+  exit 0
+fi
+
+# Connections saved for this network before, which the new one replaces.
+previous=()
+saved=0
+while IFS=: read -r old_uuid type; do
+  [ "$type" = 802-11-wireless ] || continue
+  saved=$((saved + 1))
+  [ "$(nmcli --escape no --get-values 802-11-wireless.ssid connection show uuid "$old_uuid" 2>/dev/null)" = "$ssid" ] && previous+=("$old_uuid")
+done < <(nmcli --terse --fields UUID,TYPE connection show 2>/dev/null)
+if [ "${#previous[@]}" = 0 ] && [ "$saved" -ge "$MAX_SAVED" ]; then
+  log "refused $ssid: $saved networks are saved already"
+  record false "The receiver has too many saved networks to add $ssid. Reset the receiver to clear them."
+  exit 0
+fi
+# The Wi-Fi connection the device is on now, to go back to.
+active=$(nmcli --terse --fields UUID,TYPE connection show --active 2>/dev/null | sed -n 's/:802-11-wireless$//p' | head -n 1)
+
+# Prints the security of the network as NetworkManager lists it. Returns 1 when a scan found no such
+# network, and 2 when the device could not list networks at all, which says nothing about this one.
+listed() {
+  local list line rest name
+  list=$(nmcli --terse --escape yes --fields SSID,SECURITY,SIGNAL device wifi list --rescan no 2>/dev/null) || return 2
+  while IFS= read -r line; do
+    rest=${line%:*}
+    name=${rest%:*}
+    name=${name//\\:/:}
+    name=${name//\\\\/\\}
+    if [ "$name" = "$ssid" ]; then
+      echo "${rest##*:}"
+      return 0
+    fi
+  done <<<"$list"
+  return 1
+}
+# A scan that asks for the network by name also finds one that hides its name.
+found=0
+hidden=
+nmcli device wifi rescan >/dev/null 2>&1 || true
+sleep "${SCAN_WAIT:-5}"
+security=$(listed) || found=$?
+if [ "$found" = 1 ]; then
+  nmcli device wifi rescan ssid "$ssid" >/dev/null 2>&1 || true
+  sleep "${SCAN_WAIT:-5}"
+  found=0
+  security=$(listed) || found=$?
+  [ "$found" != 0 ] || hidden=1
+fi
+
+# A network that takes only WPA3 refuses the older way of proving a password.
+key_mgmt=wpa-psk
+if [[ ${security:-} == *WPA3* ]] && [[ $security != *WPA2* ]] && [[ $security != *WPA1* ]]; then
+  key_mgmt=sae
+fi
+# In a connection file a backslash starts an escape, a semicolon ends a list item and a space at either end
+# of a value is dropped, and a value of digits alone can be read as a list of bytes. A name with none of
+# those is written as it is, as NetworkManager and wifi-connect
+# write it, and any other as a list of bytes.
+if [[ $ssid =~ ^[A-Za-z0-9._\ \'@#\&\(\)+,/:!?-]+$ ]] && [[ $ssid == *[A-Za-z]* ]] && [[ $ssid != " "* ]] && [[ $ssid != *" " ]]; then
+  ssid_value=$ssid
+else
+  ssid_value=$(printf %s "$ssid" | od -An -v -tu1 | tr -s ' \n' ';' | sed 's/^;//')
+fi
+escaped=${password//\\/\\\\}
+escaped=${escaped// /\\s}
+uuid=$(cat /proc/sys/kernel/random/uuid)
+file=$NM_CONNECTIONS_DIR/openwaters-$uuid.nmconnection
+
+new=$(umask 077 && mktemp "$NM_CONNECTIONS_DIR/.openwaters-wifi.XXXXXX") || { record false "The receiver could not save $ssid."; exit 1; }
+{
+  printf '[connection]\nid=%s\nuuid=%s\ntype=wifi\n\n' "openwaters-$uuid" "$uuid"
+  printf '[wifi]\nmode=infrastructure\nssid=%s\n' "$ssid_value"
+  [ -z "$hidden" ] || printf 'hidden=true\n'
+  printf '\n'
+  [ -z "$password" ] || printf '[wifi-security]\nkey-mgmt=%s\npsk=%s\n\n' "$key_mgmt" "$escaped"
+  printf '[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n'
+} >"$new"
+chmod 600 "$new"
+sync "$new"
+mv "$new" "$file"
+if ! nmcli connection load "$file" >/dev/null 2>&1 || ! nmcli --terse --fields UUID connection show 2>/dev/null | grep -qx "$uuid"; then
+  rm -f "$file"
+  log "NetworkManager refused the connection for $ssid"
+  record false "The receiver could not save $ssid."
+  exit 1
+fi
+
+forget_previous() {
+  local old
+  for old in "${previous[@]}"; do
+    nmcli connection delete uuid "$old" >/dev/null 2>&1 || true
+  done
+}
+
+if [ "$found" = 1 ]; then
+  # The connection saved for it before would be tried first with its old password. One the device is on
+  # stays: a scan can miss a network that is there, and the device is reached over it.
+  for old in "${previous[@]}"; do
+    [ "$old" = "$active" ] || nmcli connection delete uuid "$old" >/dev/null 2>&1 || true
+  done
+  log "saved $ssid, which is not in range"
+  record true "$ssid is saved. The receiver joins it when it is in range. A network that hides its name has to be in range when you save it."
+  exit 0
+fi
+
+if nmcli --wait "$JOIN_WAIT" connection up uuid "$uuid" >/dev/null 2>&1; then
+  forget_previous
+  log "joined $ssid"
+  record true "The receiver joined $ssid."
+  exit 0
+fi
+
+# The password is the usual reason. The device keeps nothing of the try and goes back.
+nmcli connection delete uuid "$uuid" >/dev/null 2>&1 || rm -f "$file"
+back=
+if [ -n "$active" ] && nmcli --wait "$JOIN_WAIT" connection up uuid "$active" >/dev/null 2>&1; then
+  back=" It is back on the network it was on."
+fi
+log "could not join $ssid"
+record false "The receiver could not join $ssid. Check the password.$back"

@@ -12,7 +12,7 @@
 #                              passwordless sudo. The output file name gets a
 #                              -dev suffix.
 #   OPENWATERS_CARD_DIR        A directory of card customization files
-#                              (*.nmconnection, station.key) to put in the
+#                              (*.nmconnection, station.key, settings.json) to put in the
 #                              openwaters folder on the boot partition, as
 #                              if copied onto a flashed card. The output
 #                              file name gets -card-<directory name>-<hash>, and
@@ -36,16 +36,6 @@ OUT_DIR=${OPENWATERS_OUT_DIR:-/Volumes/Work/aiscast-receiver-build/out}
 IMAGE_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_DIR=$(dirname "$IMAGE_DIR")
 
-# The image layer treats the overlay as optional, but an image without the
-# agent boots and never feeds, so this build refuses to make one.
-for f in usr/local/sbin/openwaters-agent etc/openwaters/agent.conf \
-  etc/systemd/system/openwaters-agent.service etc/systemd/system/openwaters-agent.timer; do
-  if [ ! -f "$REPO_DIR/rootfs/$f" ]; then
-    echo "build.sh: rootfs/$f is missing" >&2
-    exit 1
-  fi
-done
-
 # A key given as a path is read here, before the working directory changes.
 # Anything that is not a public key stops the build: a development image
 # with passwordless sudo and no usable key helps nobody.
@@ -63,22 +53,18 @@ if [ -n "$dev_key" ]; then
   fi
 fi
 
-# The date and commit that name the image. Read once, on the machine the
-# build was started from and before rootfs/ is copied, so the name describes
-# the tree that went into the image. The build machine sees the checkout
-# through a shared mount, where git can report changes that are not there.
-version=${OPENWATERS_IMAGE_VERSION:-}
-if [ -z "$version" ]; then
-  version=$(date -u +%Y%m%d)
-  if rev=$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null); then
-    version=$version-$rev
-    # rootfs/ is copied from the working tree, so the name says when the
-    # image holds more than the commit.
-    if [ -n "$(git -C "$REPO_DIR" status --porcelain)" ]; then
-      version=$version-dirty
-    fi
-  fi
+# The release bundle is built once, on the machine the build was started from, so the image holds the tree
+# that was checked out there. The build machine sees the checkout through a shared mount, where git can
+# report changes that are not there. The image is named after the bundle's version.
+bundle=${OPENWATERS_BUNDLE:-}
+if [ -z "$bundle" ]; then
+  # In a directory of its own, so two builds started together never share a bundle.
+  OPENWATERS_VERSION=${OPENWATERS_IMAGE_VERSION:-} OPENWATERS_CACHE_DIR=$OUT_DIR/release/cache \
+    "$REPO_DIR/release/build.sh" "$OUT_DIR/release/build-$$"
+  bundle=$OUT_DIR/release/build-$$/bundle
+  trap 'rm -rf "${OUT_DIR:?}/release/build-$$"' EXIT
 fi
+version=$(cat "$bundle/version")
 
 card_dir=${OPENWATERS_CARD_DIR:-}
 if [ -n "$card_dir" ]; then
@@ -100,7 +86,7 @@ if [ -n "$card_dir" ]; then
       echo "build.sh: $f is hidden, and the device would not read it" >&2
       exit 1
       ;;
-    *.nmconnection | station.key)
+    *.nmconnection | station.key | settings.json)
       if [ ! -f "$f" ] || [ -L "$f" ] || [ ! -r "$f" ]; then
         echo "build.sh: $f is not a readable regular file" >&2
         exit 1
@@ -108,26 +94,29 @@ if [ -n "$card_dir" ]; then
       card_files=$((card_files + 1))
       ;;
     *)
-      echo "build.sh: $f is not a *.nmconnection file or station.key" >&2
+      echo "build.sh: $f is not a *.nmconnection file, station.key or settings.json" >&2
       exit 1
       ;;
     esac
   done
   if [ "$card_files" = 0 ]; then
-    echo "build.sh: OPENWATERS_CARD_DIR holds no *.nmconnection file or station.key" >&2
+    echo "build.sh: OPENWATERS_CARD_DIR holds no *.nmconnection file, station.key or settings.json" >&2
     exit 1
   fi
 fi
 
 if [ "$(uname -s)" = Darwin ]; then
   orb=$(command -v orb || echo /opt/homebrew/bin/orb)
-  exec "$orb" -m "$MACHINE" env \
+  # Not exec: this run removes the bundle it built when the build inside the machine is done.
+  result=0
+  "$orb" -m "$MACHINE" env \
     OPENWATERS_DEV_SSH_PUBKEY="$dev_key" \
     OPENWATERS_OUT_DIR="$OUT_DIR" \
-    OPENWATERS_IMAGE_VERSION="$version" \
+    OPENWATERS_BUNDLE="$bundle" \
     OPENWATERS_CARD_DIR="$card_dir" \
     ${OPENWATERS_STATE_DIR:+OPENWATERS_STATE_DIR="$OPENWATERS_STATE_DIR"} \
-    bash "$IMAGE_DIR/build.sh" "$@"
+    bash "$IMAGE_DIR/build.sh" "$@" || result=$?
+  exit "$result"
 fi
 
 if [ "$(uname -m)" != aarch64 ] || ! grep -qE '^VERSION_CODENAME=(bookworm|trixie)$' /etc/os-release; then
@@ -191,7 +180,7 @@ if ! grep -q "^$(id -un):" /etc/subuid 2>/dev/null || ! grep -q "^$(id -un):" /e
   podman system migrate 9>&-
 fi
 
-overrides=("IGconf_openwaters_rootfs=$REPO_DIR/rootfs" "IGconf_openwaters_version=$version")
+overrides=("IGconf_openwaters_bundle=$bundle")
 suffix=
 if [ -n "$dev_key" ]; then
   echo "build.sh: development build, installing an SSH key for user pi" >&2

@@ -1,0 +1,9 @@
+[Unit]
+Description=Watch for settings saved on the settings and setup pages
+
+[Path]
+PathExists=/run/openwaters-web/settings
+PathExists=/run/openwaters-web/settings-country
+
+[Install]
+WantedBy=multi-user.target

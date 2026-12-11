@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Makes a station before its receiver exists, so its ID is known before the device first boots, such as to
+# print a link to it. Writes the station's private key to station.key in the directory given, or the current
+# one, and prints the station's ID as Open Waters shows it. The key goes in the openwaters/ folder on the
+# card's boot partition.
+#
+#   bin/new-station [directory]
+set -euo pipefail
+
+dir=${1:-.}
+key=$dir/station.key
+if [ -e "$key" ]; then
+  echo "new-station: $key already exists" >&2
+  exit 1
+fi
+# -rawin signing and Ed25519 need OpenSSL, which macOS's own openssl is not.
+if ! openssl version | grep -q '^OpenSSL'; then
+  echo "new-station: needs OpenSSL, and \`openssl\` here is $(openssl version)" >&2
+  exit 1
+fi
+mkdir -p "$dir"
+(umask 077 && openssl genpkey -algorithm ed25519 -out "$key")
+pub=$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64 | tr '+/' '-_' | tr -d '=\n')
+echo "ed25519:$pub"

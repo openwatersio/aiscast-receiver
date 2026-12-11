@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stands in for dpkg-query: every package is installed but the ones the test names in $STUB_DIR/missing-packages.
+if grep -qxF "${!#}" "$STUB_DIR/missing-packages" 2>/dev/null; then
+  exit 1
+fi
+echo installed

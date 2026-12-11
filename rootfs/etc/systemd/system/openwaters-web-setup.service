@@ -1,0 +1,23 @@
+[Unit]
+Description=Open Waters receiver setup page helper
+After=network.target
+
+[Service]
+# The setup watcher runs this beside wifi-connect while the access point is up. It takes the one thing the
+# setup page asks that wifi-connect cannot: the Wi-Fi country.
+Environment=OPENWATERS_WEB_SETUP=1 OPENWATERS_WEB_PORT=8080
+ExecStart=/usr/bin/python3 /usr/local/lib/openwaters/web-server
+Restart=always
+RestartSec=5
+# Reachable by anyone on the setup access point, so it holds no privilege. It reaches root only through the
+# request file in this directory.
+User=openwaters-web
+CapabilityBoundingSet=
+RuntimeDirectory=openwaters-web
+# The status page's server shares this directory and is stopped while this runs.
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes

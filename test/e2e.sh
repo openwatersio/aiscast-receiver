@@ -35,7 +35,7 @@ for _ in $(seq 50); do curl -fs "localhost:$PORT/v1/stats" >/dev/null && break; 
 curl -fs "localhost:$PORT/v1/stats" >/dev/null || { cat "$WORK/server.log"; fail "aiscast did not start"; }
 
 docker build --quiet --tag openwaters-agent-test "$REPO/test" >/dev/null
-mkdir -p "$WORK/state/nm" "$WORK/card" "$WORK/stub"
+mkdir -p "$WORK/state/nm" "$WORK/card" "$WORK/stub" "$WORK/run"
 cat >"$WORK/agent.conf" <<CONF
 AISCAST_URL=http://host.docker.internal:$PORT
 AIS_CATCHER_IMAGE=example.invalid/ais-catcher@sha256:0
@@ -45,8 +45,8 @@ NM_CONNECTIONS_DIR=/state/nm
 CONF
 agent() {
   docker run --rm --add-host host.docker.internal:host-gateway \
-    -v "$REPO/rootfs/usr/local/sbin/openwaters-agent:/usr/local/sbin/openwaters-agent:ro" \
-    -v "$REPO/test/stubs:/stubs:ro" -v "$WORK/stub:/stub" -v "$WORK/state:/state" -v "$WORK/card:/card" \
+    -v "$REPO/rootfs/usr/local:/usr/local:ro" \
+    -v "$REPO/test/stubs:/stubs:ro" -v "$WORK/stub:/stub" -v "$WORK/state:/state" -v "$WORK/card:/card" -v "$WORK/run:/run/openwaters" \
     -v "$WORK/agent.conf:/etc/openwaters/agent.conf:ro" \
     -e STUB_DIR=/stub -e PATH=/stubs:/usr/local/sbin:/usr/bin:/bin \
     openwaters-agent-test openwaters-agent
@@ -62,6 +62,7 @@ echo no >"$WORK/stub/clock"
 agent 2>"$WORK/agent.log" && fail "agent succeeded with an unsynced clock"
 [ -s "$WORK/state/station.key" ] || fail "no station key generated"
 [ ! -e "$WORK/state/station.token" ] || fail "token minted before the clock synced"
+[ "$(cat "$WORK/run/agent-state")" = waiting ] || fail "an unsynced clock left agent-state $(cat "$WORK/run/agent-state")"
 pass "generates a key and waits for the clock"
 key_before=$(cat "$WORK/state/station.key")
 
@@ -73,6 +74,7 @@ pub=$(openssl pkey -in "$WORK/state/station.key" -pubout -outform DER | tail -c 
 sub=$(cut -d. -f2 <<<"$token" | tr '_-' '/+' | base64 -d 2>/dev/null | jq -r .sub)
 [ "$sub" = "ed25519:$pub" ] || fail "token sub is $sub, want ed25519:$pub"
 [ "$(runs)" = 1 ] || fail "AIS-catcher started $(runs) times, want 1"
+[ "$(cat "$WORK/run/agent-state")" = ok ] || fail "a full run left agent-state $(cat "$WORK/run/agent-state")"
 [ "$(stat -c %a "$WORK/state/station.key" 2>/dev/null || stat -f %Lp "$WORK/state/station.key")" = 600 ] || fail "station key is not mode 600"
 pass "mints a signed token for its key and starts AIS-catcher"
 

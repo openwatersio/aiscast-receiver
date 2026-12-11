@@ -21,6 +21,10 @@ AISCAST_URL=${AISCAST_URL%/}
 : "${INTERNET_CHECK_URL:=http://deb.debian.org/}"
 
 mkdir -p "$UI_DIR/static"
+# The settings page reads its own file, written by the script that keeps the settings.
+openwaters-settings --publish 2>/dev/null || true
+# The networks in range, for the settings page. On the setup access point the setup watcher writes them.
+[ -e "$RUN_DIR/setup" ] || openwaters-networks 2>/dev/null || true
 # The timer and the setup watcher both run this, and two writers must not interleave.
 exec 7>"$RUN_DIR/status.lock"
 flock 7
@@ -67,6 +71,11 @@ else
     esac
   done < <(nmcli -t -f TYPE,STATE,DEVICE,CONNECTION device 2>/dev/null | sort)
 fi
+if [ "$mode" = wifi ]; then
+  # A saved connection can be named anything. The page shows the network's own name.
+  ssid=$(nmcli --terse --escape no --fields ACTIVE,SSID device wifi list --rescan no 2>/dev/null | sed -n 's/^yes://p' | head -n 1)
+  [ -z "$ssid" ] || name=$ssid
+fi
 
 open_waters=false
 internet=false
@@ -96,7 +105,12 @@ restarting) detected=false ;;
 esac
 devices=$(lsusb 2>/dev/null | grep -vi ' hub' | sed -E 's/^Bus [0-9]+ Device [0-9]+: ID //' | jq -R . | jq -cs .)
 
-tailscale=$(tailscale status --json 2>/dev/null | jq -r '.BackendState // empty' 2>/dev/null)
+# A device that has not joined remote support has a login link from Tailscale. Only the code it ends in is
+# shown: the link is for Open Waters to open, and a host who followed it would be asked to sign in.
+tailscale_status=$(tailscale status --json 2>/dev/null)
+tailscale=$(jq -r '.BackendState // empty' 2>/dev/null <<<"$tailscale_status")
+tailscale_code=$(jq -r '.AuthURL // empty' 2>/dev/null <<<"$tailscale_status" | sed -n -E 's|^https://login\.tailscale\.com/a/([A-Za-z0-9]+)$|\1|p')
+[ "$tailscale" = Running ] && tailscale_code=
 
 # The agent is a oneshot that a timer starts. Its last result says nothing before the first run has ended
 # or while a run is going, and then the reading is unknown.
@@ -115,7 +129,7 @@ jq -n \
   --argjson internet "$internet" --argjson open_waters "$open_waters" \
   --argjson detected "$detected" --argjson devices "${devices:-[]}" \
   --arg catcher "$catcher" --argjson stats "$stats" \
-  --arg tailscale "$tailscale" \
+  --arg tailscale "$tailscale" --arg tailscale_code "$tailscale_code" \
   --argjson agent_ok "$agent_ok" --arg agent_message "$agent_message" '
   def blank: if . == "" then null else . end;
   {
@@ -133,6 +147,7 @@ jq -n \
       messages_last_minute: ($stats | .last_minute.count? // null)
     },
     tailscale: ($tailscale | blank),
+    tailscale_code: ($tailscale_code | blank),
     agent: {ok: $agent_ok, message: ($agent_message | blank)}
   }' >"$UI_DIR/static/status.json.new" && chmod 644 "$UI_DIR/static/status.json.new" &&
   mv "$UI_DIR/static/status.json.new" "$UI_DIR/static/status.json"

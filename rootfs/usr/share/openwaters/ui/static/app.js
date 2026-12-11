@@ -15,6 +15,21 @@
   var RETRIES = 3;
   var NETWORKS_POLL_MS = 3000;
   var REQUEST_TIMEOUT_MS = 5000;
+  var LIVE_POLL_MS = 10000;
+  // A list file whose time has not moved for this long is no longer being kept up to date.
+  var LIVE_STALE_MS = 60000;
+  var COUNTRY_TIMEOUT_MS = 3000;
+  // How long the receiver gets to apply a country before the join goes ahead without knowing it has.
+  var COUNTRY_SETTLE_MS = 10000;
+  // On the setup network the receiver's own server takes the country on this port, because wifi-connect has port 80.
+  var COUNTRY_PORT = 8080;
+  var shared = window.OpenWaters;
+  // wifi-connect's list, made once before the setup network started.
+  var startList = null;
+  // The receiver's own list, and when its time last moved by this phone's clock.
+  var live = { list: null, updated: null, movedAt: 0 };
+  var shownKey = null;
+  var countryTouched = false;
 
   // Everything that comes from JSON or a network name goes through textContent, never innerHTML.
   function el(tag, text, cls) {
@@ -42,11 +57,6 @@
   function apName() {
     var id = shortId();
     return "OpenWaters-" + (id || "SETUP");
-  }
-
-  // A new station identity changes the short ID, and the setup network's name is built from it, so the current name would be wrong.
-  function newApDescription() {
-    return "a network whose name starts with OpenWaters- and ends in a new four-character code";
   }
 
   // ---- Status ----
@@ -95,13 +105,6 @@
     return parts.join(", ");
   }
 
-  function remoteText(s) {
-    var t = get(s, ["tailscale"]);
-    if (typeof t !== "string" || !t) return "Unknown";
-    var words = { Running: "On", NeedsLogin: "Not set up", Stopped: "Off", Starting: "Starting", NoState: "Not set up" };
-    return words[t] || "Unknown (" + t + ")";
-  }
-
   function ago(iso) {
     var t = Date.parse(iso);
     if (isNaN(t)) return { text: UNKNOWN, old: false };
@@ -139,7 +142,6 @@
       ["Open Waters", yesNo(get(s, ["open_waters"]), "Reachable", "Not reachable")],
       ["Radio receiver", yesNo(detected, "Found", "Not found")],
       ["Messages heard", messagesText(s)],
-      ["Remote access", remoteText(s)],
       ["Software version", get(s, ["version"]) || UNKNOWN]
     ];
     if (!inSetup) rows.push(["Last updated", updatedText, updated.old || pollFailed]);
@@ -162,6 +164,9 @@
       $("devices-box").hidden = true;
     }
 
+    // The setup network's server has no settings page.
+    $("settings-link").hidden = inSetup;
+
     var station = get(s, ["station"]);
     var link = $("station-link");
     if (typeof station === "string" && station) {
@@ -172,7 +177,6 @@
     }
 
     $("waiting-ap").textContent = apName();
-    updateResetText();
   }
 
   // Resolves to the parsed status, or null when it cannot be read. Keeps the last good status on failure.
@@ -230,39 +234,115 @@
 
   // Used when the status file says this is the setup network but /networks has not answered yet.
   function waitForNetworks() {
-    $("networks-msg").textContent = "Looking for Wi-Fi networks...";
+    if (shownKey === null) $("networks-msg").textContent = "Looking for Wi-Fi networks...";
     probeNetworks().then(function (res) {
-      if (res && res.mode === "setup") showNetworks(res.list);
-      else if (!res) setTimeout(waitForNetworks, NETWORKS_POLL_MS);
+      if (res && res.mode === "setup") {
+        startList = shared.cleanNetworks(res.list);
+        refreshNetworks();
+      } else if (!res) setTimeout(waitForNetworks, NETWORKS_POLL_MS);
     });
   }
 
-  function showNetworks(list) {
-    var ul = $("networks");
-    ul.textContent = "";
-    var count = 0;
-    list.forEach(function (n) {
-      if (!n || typeof n.ssid !== "string" || !n.ssid) return;
-      count++;
-      var btn = el("button");
-      btn.type = "button";
-      btn.appendChild(el("span", n.ssid, "name"));
-      var secure = n.security && n.security !== "none";
-      if (secure) {
-        var lock = el("span", null, "lock");
-        // Static icon markup only; no data is ever interpolated into it.
-        lock.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 1a3.5 3.5 0 0 0-3.5 3.5V6H4a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V7a1 1 0 0 0-1-1h-.5V4.5A3.5 3.5 0 0 0 8 1zm-2 3.5a2 2 0 1 1 4 0V6H6z"/></svg>';
-        lock.appendChild(document.createTextNode(n.security === "enterprise" ? "Work or school" : "Password"));
-        btn.appendChild(lock);
-      } else {
-        btn.appendChild(el("span", "Open", "lock"));
-      }
-      btn.addEventListener("click", function () { choose(n.ssid, n.security || "wpa", false); });
-      var li = el("li");
-      li.appendChild(btn);
-      ul.appendChild(li);
-    });
-    $("networks-msg").textContent = count ? "Choose your Wi-Fi network." : "No networks found. Move the receiver closer to your router, or use My network is not listed.";
+  function liveFresh() {
+    return live.list !== null && Date.now() - live.movedAt <= LIVE_STALE_MS;
+  }
+
+  function setText(node, text) {
+    // Rewriting the same words would make a screen reader read them out again.
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  // Draws the receiver's own list while it is kept up to date, else wifi-connect's. Leaves the list alone while someone is joining a network, and draws it when they go back.
+  function refreshNetworks() {
+    if ($("setup-pick").hidden) return;
+    var list = liveFresh() ? live.list : startList;
+    if (list === null) return;
+    setText($("networks-note"), liveFresh()
+      ? "The list updates as the receiver looks for networks."
+      : "This list was made when the setup network started. If your network is missing, move the receiver closer to your router, then unplug the receiver and plug it back in. It will look again.");
+    var key = JSON.stringify(list);
+    if (key === shownKey) return;
+    shownKey = key;
+    var count = shared.drawNetworks($("networks"), list, function (ssid, security) { choose(ssid, security, false); });
+    setText($("networks-msg"), count ? "Choose your Wi-Fi network." : "No networks found. Move the receiver closer to your router, or use My network is not listed.");
+  }
+
+  function pollLive() {
+    timedFetch("/static/networks.json?t=" + Date.now())
+      .then(function (r) {
+        if (!r.ok) throw new Error("networks.json " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        var list = get(data, ["networks"]);
+        var updated = get(data, ["updated"]);
+        if (!Array.isArray(list) || typeof updated !== "string" || !updated) throw new Error("networks.json is incomplete");
+        // The device clock is usually wrong on the setup network, so only whether the time moves is used, never the time itself.
+        if (updated !== live.updated) {
+          live.updated = updated;
+          live.movedAt = Date.now();
+        }
+        live.list = shared.cleanNetworks(list);
+      })
+      .catch(function () {
+        live.list = null;
+        live.updated = null;
+      })
+      .then(function () {
+        try { refreshNetworks(); } catch (e) { /* a bad list must never break the page */ }
+      });
+  }
+
+  // The country saved on the receiver, if any, unless the person has already picked one.
+  function loadCountry() {
+    timedFetch("/static/settings.json?t=" + Date.now())
+      .then(function (r) {
+        if (!r.ok) throw new Error("settings " + r.status);
+        return r.json();
+      })
+      .then(function (data) {
+        var code = get(data, ["settings", "wifi_country"]);
+        if (!countryTouched && typeof code === "string" && /^[A-Z]{2}$/.test(code)) shared.setCountry($("setup-country"), code);
+      })
+      .catch(function () { /* the country is optional */ });
+  }
+
+  // The receiver saves a country after it has set the radio to it, and publishes its settings after it has set the radio's country, so the settings file showing
+  // the chosen country is the sign that the join can start. Never rejects.
+  function countryApplied() {
+    var want = $("setup-country").value;
+    var until = Date.now() + COUNTRY_SETTLE_MS;
+    function look() {
+      return timedFetch("/static/settings.json")
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .catch(function () { return null; })
+        .then(function (file) {
+          if (get(file, ["settings", "wifi_country"]) === want || Date.now() >= until) return null;
+          return wait(500).then(look);
+        });
+    }
+    return look();
+  }
+
+  // Resolves to whether the receiver took the country, never rejects: the country is optional and must never stop someone joining.
+  function sendCountry() {
+    var code = $("setup-country").value;
+    if (!/^[A-Z]{2}$/.test(code)) return Promise.resolve(false);
+    var host = location.hostname.indexOf(":") >= 0 ? "[" + location.hostname + "]" : location.hostname;
+    // Another port is another origin, so this is a plain-text request with no headers of its own, which the browser sends without asking first.
+    var options = { method: "POST", headers: { "Content-Type": "text/plain" }, body: code };
+    var timer = null;
+    if (typeof AbortController === "function") {
+      var ctl = new AbortController();
+      options.signal = ctl.signal;
+      timer = setTimeout(function () { ctl.abort(); }, COUNTRY_TIMEOUT_MS);
+    }
+    return fetch("http://" + host + ":" + COUNTRY_PORT + "/wifi-country", options)
+      .then(function (r) { return r.status === 202; }, function () { return false; })
+      .then(function (taken) {
+        if (timer) clearTimeout(timer);
+        return taken;
+      });
   }
 
   function choose(ssid, security, other) {
@@ -287,8 +367,16 @@
   function backToList() {
     // Drop anything typed so a password never lingers in a hidden field.
     $("join-pass").value = "";
+    $("join-identity").value = "";
     $("join").hidden = true;
     $("setup-pick").hidden = false;
+    refreshNetworks();
+    // Back to where they were: the network they picked, or the button for one that is not listed.
+    var buttons = $("networks").querySelectorAll("button");
+    for (var i = 0; i < buttons.length; i++) {
+      if (!chosen.other && buttons[i].getAttribute("data-ssid") === chosen.ssid) { buttons[i].focus(); return; }
+    }
+    $("other").focus();
   }
 
   function submitJoin(e) {
@@ -307,15 +395,22 @@
     body.set("identity", identity);
     body.set("passphrase", pass);
     var submit = $("join-submit");
+    var status = $("join-status");
     submit.disabled = true;
-    fetch("/connect", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: body.toString()
-    })
+    status.textContent = "Connecting...";
+    sendCountry()
+      .then(function (taken) { return taken ? countryApplied() : null; })
+      .then(function () {
+        return fetch("/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body: body.toString()
+        });
+      })
       .then(function (r) {
         if (!r.ok) throw new Error("connect " + r.status);
         $("join-pass").value = "";
+        $("join-identity").value = "";
         $("waiting-name").textContent = ssid;
         $("setup-pick").hidden = true;
         $("join").hidden = true;
@@ -325,11 +420,22 @@
       .catch(function () {
         err.textContent = "The receiver did not accept that. Check your connection to the setup network and try again.";
       })
-      .then(function () { submit.disabled = false; });
+      .then(function () {
+        status.textContent = "";
+        submit.disabled = false;
+      });
   }
 
+  // Only the Wi-Fi setup shows here: the readings and links are for later, once the receiver is on a network.
   function initSetup() {
+    $("verdict").hidden = true;
+    $("status").hidden = true;
     $("setup").hidden = false;
+    shared.fillCountries($("setup-country"));
+    $("setup-country").addEventListener("change", function () { countryTouched = true; });
+    loadCountry();
+    pollLive();
+    setInterval(pollLive, LIVE_POLL_MS);
     $("other").addEventListener("click", function () { choose("", "wpa", true); });
     $("join").addEventListener("submit", submitJoin);
     $("join-cancel").addEventListener("click", backToList);
@@ -338,56 +444,13 @@
     });
   }
 
-  // ---- Start over (only on the home network) ----
-
-  function updateResetText() {
-    var span = $("reset-ap");
-    var box = $("reset-identity");
-    if (span) span.textContent = box && box.checked ? newApDescription() : "its setup network, " + apName();
-  }
+  // ---- Home network ----
 
   function initHome() {
+    $("status").hidden = false;
     var mapLink = $("map-link");
     mapLink.href = "http://" + location.hostname + ":8100/";
     mapLink.hidden = false;
-    $("reset").hidden = false;
-
-    var open = $("reset-open");
-    var box = $("reset-confirm");
-    var result = $("reset-result");
-    var go = $("reset-go");
-    $("reset-identity").addEventListener("change", updateResetText);
-    updateResetText();
-
-    function toggle(show) {
-      box.hidden = !show;
-      open.hidden = show;
-      open.setAttribute("aria-expanded", String(show));
-      (show ? go : open).focus();
-    }
-    open.addEventListener("click", function () { result.textContent = ""; toggle(true); });
-    $("reset-cancel").addEventListener("click", function () { toggle(false); });
-
-    go.addEventListener("click", function () {
-      go.disabled = true;
-      var newIdentity = $("reset-identity").checked;
-      result.textContent = "";
-      fetch("/start-over", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Openwaters-Request": "1" },
-        body: JSON.stringify({ identity: newIdentity })
-      })
-        .then(function (r) {
-          if (r.status !== 202) throw new Error("start-over " + r.status);
-          box.hidden = true;
-          open.hidden = true;
-          result.textContent = "The receiver is starting over. On your phone, join " + (newIdentity ? newApDescription() : "the Wi-Fi network " + apName()) + " to set up Wi-Fi again. This page will stop working until then.";
-        })
-        .catch(function () {
-          result.textContent = "The receiver did not start over. Nothing was changed. Try again in a moment.";
-        })
-        .then(function () { go.disabled = false; });
-    });
   }
 
   // ---- Start ----
@@ -407,8 +470,9 @@
     .then(function (res) {
       if (res.mode === "setup") {
         setupMode = true;
+        if (res.list) startList = shared.cleanNetworks(res.list);
         initSetup();
-        if (res.list) showNetworks(res.list);
+        if (res.list) refreshNetworks();
         else waitForNetworks();
       } else {
         initHome();

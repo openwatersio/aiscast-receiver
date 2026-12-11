@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Stands in for systemd-sysusers: the test image has no systemd.
+exit 0

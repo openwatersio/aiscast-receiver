@@ -5,7 +5,32 @@
 echo "$*" >>"$STUB_DIR/nmcli.calls"
 case $* in
 "connection load "*)
-  grep -q '^ssid=' "$3" || echo "Could not load file '$3'"
+  if grep -q '^ssid=' "$3"; then
+    # A loaded file with a uuid becomes a saved connection, as it does in NetworkManager.
+    uuid=$(sed -n 's/^uuid=//p' "$3")
+    [ -z "$uuid" ] || echo "$uuid:802-11-wireless" >>"$STUB_DIR/nmcli.connections"
+  else
+    echo "Could not load file '$3'"
+  fi
+  ;;
+"--terse --fields UUID,TYPE connection show") cat "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
+"--terse --fields UUID connection show") cut -d: -f1 "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
+"--terse --fields UUID,TYPE connection show --active") cat "$STUB_DIR/nmcli.active" 2>/dev/null ;;
+"--escape no --get-values 802-11-wireless.ssid connection show uuid "*) cat "$STUB_DIR/nmcli.ssid.${!#}" 2>/dev/null ;;
+# The networks in range: lines as nmcli prints them in $STUB_DIR/nmcli.wifi, and bare names in nmcli.ssids.
+"--terse --escape yes --fields SSID,SECURITY,SIGNAL device wifi list"*)
+  # A device that cannot list networks at all, when a test says so.
+  [ ! -e "$STUB_DIR/nmcli.list-fail" ] || exit 8
+  cat "$STUB_DIR/nmcli.wifi" 2>/dev/null
+  ;;
+# The network the device is on, when a test names one.
+"--terse --escape no --fields ACTIVE,SSID device wifi list --rescan no") cat "$STUB_DIR/nmcli.active-ssid" 2>/dev/null ;;
+# A scan that asks for a network by name finds one a test wrote to nmcli.hidden.
+"device wifi rescan ssid "*) [ ! -s "$STUB_DIR/nmcli.hidden" ] || cat "$STUB_DIR/nmcli.hidden" >>"$STUB_DIR/nmcli.wifi" ;;
+# Fails for a connection a test names in $STUB_DIR/nmcli.up-fail, or with "new" there, for any the device is not on.
+"--wait "*" connection up uuid "*)
+  grep -qxF "${!#}" "$STUB_DIR/nmcli.up-fail" 2>/dev/null && exit 4
+  if grep -qx new "$STUB_DIR/nmcli.up-fail" 2>/dev/null && ! grep -q "^${!#}:" "$STUB_DIR/nmcli.active" 2>/dev/null; then exit 4; fi
   ;;
 "-t -f STATE general") cat "$STUB_DIR/nmcli.state" 2>/dev/null ;;
 "-t -f TYPE device") cut -d: -f1 "$STUB_DIR/nmcli.devices" 2>/dev/null ;;
@@ -14,6 +39,12 @@ case $* in
 "-g IP4.ADDRESS device show "*) echo 192.0.2.7/24 ;;
 "-t -f UUID,TYPE connection show") cat "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
 "-t -f TYPE connection show") cut -d: -f2 "$STUB_DIR/nmcli.connections" 2>/dev/null ;;
-"connection delete uuid "*) sed -i "/^$4:/d" "$STUB_DIR/nmcli.connections" ;;
+"connection delete uuid "*)
+  # A connection NetworkManager will not delete, when a test says so.
+  [ ! -e "$STUB_DIR/nmcli.delete-fail" ] || exit 1
+  sed -i "/^$4:/d" "$STUB_DIR/nmcli.connections"
+  # NetworkManager removes the file of a connection it deletes.
+  [ -z "${NM_CONNECTIONS_DIR:-}" ] || grep -lsx "uuid=$4" "$NM_CONNECTIONS_DIR"/* 2>/dev/null | xargs -r rm -f
+  ;;
 esac
 exit 0

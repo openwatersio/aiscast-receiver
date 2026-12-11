@@ -1,1 +1,3 @@
 .DS_Store
+# A station private key from bin/new-station belongs on a card, never in the repository.
+station.key
