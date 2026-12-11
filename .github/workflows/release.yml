@@ -69,7 +69,10 @@ jobs:
         # The version goes last: a device asks for it first, and it must not name a bundle that is not there yet.
         # A run started again takes the version away first, so a release never names files that are being replaced.
         run: |
-          gh release delete-asset "$TAG" version --yes 2>/dev/null || true
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if grep -qxF version <<<"$assets"; then
+            gh release delete-asset "$TAG" version --yes
+          fi
           gh release upload "$TAG" out/openwaters-receiver.tar.gz out/openwaters-receiver.tar.gz.sha256 --clobber
           gh release upload "$TAG" out/version --clobber
 
