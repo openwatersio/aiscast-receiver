@@ -2,7 +2,8 @@
 # Stands in for systemctl: records each call. "show" reports an agent whose last run succeeded, unless the
 # test writes other properties to $STUB_DIR/systemctl.show. Every unit is enabled, and one is failed when the
 # test names it in $STUB_DIR/failed-units. Starting the agent writes the result the test put in
-# $STUB_DIR/agent-result to the file the agent leaves, as a run of the agent would.
+# $STUB_DIR/agent-result to the file the agent leaves, as a run of the agent would. A reload fails while
+# $STUB_DIR/reload-fail exists.
 echo "$*" >>"$STUB_DIR/systemctl.calls"
 case $1 in
 show)
@@ -18,5 +19,6 @@ start)
     mkdir -p /run/openwaters && cp "$STUB_DIR/agent-result" /run/openwaters/agent-state
   fi
   ;;
+reload) [ ! -e "$STUB_DIR/reload-fail" ] || exit 1 ;;
 esac
 exit 0

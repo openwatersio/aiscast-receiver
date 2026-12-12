@@ -328,4 +328,12 @@ dev grep -qx 'enable --quiet openwaters-update.timer' /stub/systemctl.calls || f
 [ "$(dev cat /var/lib/openwaters/releases/current/version)" = 202601170000-q ] || fail "the release was not kept as the one to go back to"
 pass "apply.sh by hand gives a device with no updater one, and a release to go back to"
 
+# logind that does not take a reload reads its settings at the next boot, so the release still installs.
+sh 'touch /stub/reload-fail'
+: >"$WORK/update.log"
+dev bash /root/bundle/apply.sh 2>>"$WORK/update.log" || fail "apply.sh failed when logind did not read its settings again"
+grep -q 'logind did not read its settings again' "$WORK/update.log" || fail "a failed reload of logind was not logged"
+sh 'rm /stub/reload-fail'
+pass "a release installs when logind does not read its settings again, and says so"
+
 echo "all update tests passed"
