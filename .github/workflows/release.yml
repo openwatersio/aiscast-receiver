@@ -68,13 +68,48 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         # The version goes last: a device asks for it first, and it must not name a bundle that is not there yet.
         # A run started again takes the version away first, so a release never names files that are being replaced.
+        # GitHub records a SHA-256 for each file it holds. One that differs from the file built here was damaged
+        # on its way up. GitHub not answering says nothing about the file, so that is asked again and is not
+        # taken for damage.
         run: |
+          # Returns 1 for a file whose digest differs, and 2 when GitHub gave no digest for it.
+          uploaded() {
+            local name want have try
+            for name in "$@"; do
+              want="sha256:$(sha256sum "out/$name" | cut -d' ' -f1)"
+              have=
+              for try in 1 2 3 4 5 6; do
+                have=$(NAME=$name gh api "$release" \
+                  --jq '.assets[] | select(.name == env.NAME and .state == "uploaded") | .digest // empty') || have=
+                [ -z "$have" ] || break
+                [ "$try" = 6 ] || sleep 5
+              done
+              if [ -z "$have" ]; then
+                echo "::error::GitHub gave no digest for $name on the release"
+                return 2
+              fi
+              if [ "$have" != "$want" ]; then
+                echo "::error::$name on the release has the digest $have, and the file built here has $want"
+                return 1
+              fi
+            done
+          }
           assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           if grep -qxF version <<<"$assets"; then
             gh release delete-asset "$TAG" version --yes
           fi
+          # The release by its ID: GitHub does not find a draft by its tag, and a release whose first run
+          # failed is a draft when the run is started again.
+          release=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
           gh release upload "$TAG" out/openwaters-receiver.tar.gz out/openwaters-receiver.tar.gz.sha256 --clobber
-          gh release upload "$TAG" out/version --clobber
+          uploaded openwaters-receiver.tar.gz openwaters-receiver.tar.gz.sha256
+          # A version that may not have arrived whole, or that arrived damaged, must not stay for a device to
+          # read, and without it the release is withdrawn. One GitHub gave no digest for stays.
+          if ! gh release upload "$TAG" out/version --clobber; then
+            gh release delete-asset "$TAG" version --yes || true
+            exit 1
+          fi
+          uploaded version || { [ $? = 2 ] || gh release delete-asset "$TAG" version --yes; exit 1; }
 
   # A release that was not built, checked and given its files would be the latest one and have no version
   # for a device to read, so no device could find a release. As a draft it is not the latest. A release that
