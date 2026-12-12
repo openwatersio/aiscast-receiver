@@ -139,6 +139,8 @@ sync
 live || exit 0
 
 systemctl daemon-reload
+# logind reads its settings when it starts or is told to read them again, and restarting it ends sessions.
+systemctl reload systemd-logind.service || log "logind did not read its settings again, and reads them at the next boot"
 while read -r unit; do
   case $unit in
   openwaters-update.*) [ -n "$all" ] || continue ;;
