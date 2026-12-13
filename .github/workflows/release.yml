@@ -16,6 +16,8 @@ jobs:
   bundle:
     runs-on: ubuntu-latest
     steps:
+      # Catches a run started from another branch by mistake. It is not a barrier: a run uses its own
+      # branch's copy of this file, and whoever can push a branch can publish a release.
       - name: Check the release is made from main
         run: '[ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::A release is made from main, and this run is on $GITHUB_REF"; exit 1; }'
       - uses: actions/checkout@v4
