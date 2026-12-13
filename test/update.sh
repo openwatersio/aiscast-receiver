@@ -210,34 +210,111 @@ done
 pass "the count orders releases with the same time, and a release with the same time and count is left alone"
 
 # Publishing refuses a release that devices on an earlier one would skip. gh is stood in for: v2 and v1
-# are published and v3 is the release being published, which already has its own version when the workflow
-# is run again. v0, when it is listed, has no version file.
+# are published. v0, when it is listed, has no version file.
 mkdir "$WORK/gh"
 cat >"$WORK/gh/gh" <<'GH'
 #!/usr/bin/env bash
 case "$2 $3" in
-"list "*) printf 'v3\nv2\nv1\n%s\n' "${GH_MORE:-}" ;;
-"view v2" | "view v1" | "view v3") echo version ;;
+"list "*) printf 'v2\nv1\n%s\n' "${GH_MORE:-}" ;;
+"view v2" | "view v1") echo version ;;
 "view "*) echo notes.txt ;;
 "download v2") echo 202601070000.9-b >"${*: -1}/version" ;;
 "download v1") cat "${GH_V1:-/dev/null}" >"${*: -1}/version"; [ -n "${GH_V1:-}" ] || echo 202601060000.5-a >"${*: -1}/version" ;;
-"download v3") cp "$CANDIDATE" "${*: -1}/version" ;;
 *) exit 1 ;;
 esac
 GH
 chmod +x "$WORK/gh/gh"
-order() { echo "$1" >"$WORK/candidate" && PATH="$WORK/gh:$PATH" CANDIDATE=$WORK/candidate TAG=v3 "$REPO/release/check-order" "$WORK/candidate" 2>/dev/null; }
+order() { echo "$1" >"$WORK/candidate" && PATH="$WORK/gh:$PATH" "$REPO/release/check-order" "$WORK/candidate" 2>/dev/null; }
 order 202601070000.10-c || fail "a release later than every published one was refused"
 ! order 202601070000.9-c || fail "a release with the time and count of a published one was accepted"
 ! order 202601061200.50-c || fail "a release earlier than a published one was accepted"
 echo 202601070000.10-c >"$WORK/candidate"
-refusal=$(PATH="$WORK/gh:$PATH" GH_MORE=v0 TAG=v3 "$REPO/release/check-order" "$WORK/candidate" 2>&1) && fail "a release was accepted while another had no version file"
+refusal=$(PATH="$WORK/gh:$PATH" GH_MORE=v0 "$REPO/release/check-order" "$WORK/candidate" 2>&1) && fail "a release was accepted while another had no version file"
 [[ $refusal == *"v0 has no version file"* ]] || fail "a release with no version file was refused for another reason: $refusal"
 : >"$WORK/empty"
 ! GH_V1=$WORK/empty order 202601070000.10-c || fail "a release was accepted over a published version that cannot be read"
 printf '#!/bin/sh\nexit 1\n' >"$WORK/gh/gh"
 ! order 202601070000.10-c || fail "a release was accepted when the published releases could not be read"
 pass "publishing refuses a release that is not later than one already published"
+
+# Publishing keeps a release a draft until GitHub holds every file whole. gh is stood in for: it keeps one
+# release, as a draft or published, and the files uploaded to it.
+mkdir "$WORK/gh2" "$WORK/pub"
+cat >"$WORK/gh2/gh" <<'GH'
+#!/usr/bin/env bash
+state=$GH_STATE
+echo "$*" >>"$state/calls"
+case "$1 $2" in
+"release view")
+  if [ -e "$state/draft" ]; then echo "true repos/example/releases/1"; elif [ -e "$state/published" ]; then echo "false repos/example/releases/1"; else exit 1; fi
+  ;;
+"release create")
+  [ ! -e "$state/draft" ] && [ ! -e "$state/published" ] || exit 1
+  touch "$state/draft"; mkdir -p "$state/assets"
+  ;;
+"release upload")
+  [ ! -e "$state/upload-fail" ] || { rm "$state/upload-fail"; exit 1; }
+  for f in "${@:4}"; do
+    [ -f "$f" ] || continue
+    cp "$f" "$state/assets/"
+    [ "$(basename "$f")" != "${GH_DAMAGE:-}" ] || echo damage >>"$state/assets/$(basename "$f")"
+  done
+  ;;
+"release edit") [ -e "$state/draft" ] && mv "$state/draft" "$state/published" ;;
+"api --method")
+  # As GitHub does, this removes the release whether or not it is a draft.
+  rm -rf "$state/draft" "$state/published" "$state/assets"
+  ;;
+"api "*)
+  [ "$NAME" != "${GH_NO_DIGEST:-}" ] || exit 0
+  echo "sha256:$(sha256sum "$state/assets/$NAME" | cut -d' ' -f1)"
+  ;;
+*) exit 1 ;;
+esac
+GH
+chmod +x "$WORK/gh2/gh"
+pubv=202601070000.10-c
+pubimg=openwaters-receiver-$pubv.img.xz
+files() {
+  rm -rf "$WORK/pub/out" "$WORK/pub/state" && mkdir "$WORK/pub/out" "$WORK/pub/state"
+  (cd "$WORK/pub/out" && echo "$pubv" >version && echo bundle >openwaters-receiver.tar.gz && echo image >"$pubimg" &&
+    sha256sum openwaters-receiver.tar.gz >openwaters-receiver.tar.gz.sha256 && sha256sum "$pubimg" >"$pubimg.sha256")
+}
+pub() { PATH="$WORK/gh2:$PATH" GH_STATE=$WORK/pub/state OPENWATERS_PUBLISH_WAIT=0 "$REPO/release/publish" "$WORK/pub/out" abc123 2>>"$WORK/update.log"; }
+files
+touch "$WORK/pub/state/draft" "$WORK/pub/state/upload-fail"
+pub || fail "a release with every file whole was not published"
+[ -e "$WORK/pub/state/published" ] || fail "the release was left a draft"
+[ "$(find "$WORK/pub/state/assets" -type f | wc -l)" -eq 5 ] || fail "the release does not hold its five files"
+grep -qx 'api --method DELETE repos/example/releases/1' "$WORK/pub/state/calls" || fail "a draft left by an earlier run was not replaced"
+grep -q "^release create $pubv --draft --target abc123 " "$WORK/pub/state/calls" || fail "the release was not made as a draft of the commit"
+pass "publishing uploads every file to a draft, tries a failed upload again, and then publishes"
+
+for damaged in "$pubimg" version; do
+  files
+  ! GH_DAMAGE=$damaged pub || fail "a release whose $damaged was damaged on its way up was published"
+  [ ! -e "$WORK/pub/state/published" ] && [ ! -e "$WORK/pub/state/draft" ] || fail "a release with a damaged $damaged was left behind"
+done
+files
+! GH_NO_DIGEST=$pubimg pub || fail "a release was published with a file GitHub gave no digest for"
+[ ! -e "$WORK/pub/state/published" ] && [ ! -e "$WORK/pub/state/draft" ] || fail "a release with an unchecked file was left behind"
+files
+rm "$WORK/pub/out/$pubimg"
+! pub || fail "a release was published without its image"
+[ ! -s "$WORK/pub/state/calls" ] || fail "a release without its image got as far as GitHub"
+files
+echo other >"$WORK/pub/out/$pubimg"
+! pub || fail "a release was published with an image that does not match its checksum"
+files
+(cd "$WORK/pub/out" && sed -i.bak 's/  .*/  version/' openwaters-receiver.tar.gz.sha256 && rm openwaters-receiver.tar.gz.sha256.bak)
+! pub || fail "a release was published with a checksum file that names another file"
+[ ! -s "$WORK/pub/state/calls" ] || fail "a release with a wrong checksum file got as far as GitHub"
+files
+touch "$WORK/pub/state/published"
+! pub || fail "a version that is already published was published again"
+[ -e "$WORK/pub/state/published" ] || fail "a published release was removed"
+! grep -q -e '^release create' -e '^release upload' -e '^api --method' "$WORK/pub/state/calls" || fail "a published release was written to"
+pass "publishing leaves nothing behind when a file is missing, damaged or unchecked, and never touches a published release"
 
 # A release whose updater cannot find a release would leave the device on it for good.
 v8() { printf '#!/usr/bin/env bash\nexit 1\n' >rootfs/usr/local/sbin/openwaters-update; }

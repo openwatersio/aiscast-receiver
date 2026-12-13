@@ -1,0 +1,74 @@
+name: Image
+
+# Builds the SD card image from a release bundle another job in the calling workflow uploaded.
+on:
+  workflow_call:
+    inputs:
+      bundle:
+        description: The artifact that holds openwaters-receiver.tar.gz
+        type: string
+        default: release
+      artifact:
+        description: The artifact the image and its checksum are uploaded as
+        type: string
+        default: image
+      retention-days:
+        description: How long the image artifact is kept
+        type: number
+        default: 3
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    # rpi-image-gen supports only Debian arm64 hosts, and the runners are Ubuntu. Privileged, because the
+    # build makes user namespaces and mounts filesystems.
+    container:
+      image: debian:trixie
+      options: --privileged
+      # On the runner's own disk: the build needs a native Linux filesystem, which the container's is not.
+      volumes:
+        - /var/tmp/openwaters-build:/srv/openwaters-build
+    steps:
+      - name: Install what the steps need
+        run: apt-get update -q && apt-get install -y -q ca-certificates git sudo xz-utils zstd
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.bundle }}
+          path: release-files
+      - name: Read the pinned rpi-image-gen commit
+        id: pin
+        run: echo "commit=$(sed -n 's/^RPI_IMAGE_GEN_COMMIT=//p' image/build.sh)" >>"$GITHUB_OUTPUT"
+      # The host tools rpi-image-gen compiles on its first build. They change only with the pinned commit.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            /srv/openwaters-build/work/build
+            /srv/openwaters-build/work/aarch64-linux-gnu
+            /srv/openwaters-build/work/cache
+          key: image-host-tools-${{ runner.arch }}-${{ steps.pin.outputs.commit }}
+      - name: Build the image
+        run: |
+          # build.sh runs as a user with sudo, as it does on a build machine.
+          useradd --create-home --uid 1001 --shell /bin/bash build
+          echo 'build ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/build
+          # The image holds the bundle the release publishes, not one built again here.
+          mkdir bundle out
+          tar -C bundle -xzf release-files/openwaters-receiver.tar.gz
+          chown -R build /srv/openwaters-build out
+          sudo -u build env "OPENWATERS_BUNDLE=$PWD/bundle" "OPENWATERS_OUT_DIR=$PWD/out" image/build.sh
+          [ -s "out/openwaters-receiver-$(cat release-files/version).img.xz" ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: out/openwaters-receiver-*.img.xz*
+          retention-days: ${{ inputs.retention-days }}
+          # The image is already compressed.
+          compression-level: 0
+          if-no-files-found: error

@@ -13,9 +13,7 @@ If your kit came with a card that is already prepared, skip to [Start the receiv
 
 ## 1. Download the receiver software
 
-Download the receiver software file from the link Open Waters sent you and save it somewhere easy to find, such as your Downloads folder.
-
-<!-- TODO: add the download link once the image has a home. -->
+Open the [latest release of the receiver software](https://github.com/openwatersio/aiscast-receiver/releases/latest). Under "Assets", click the file whose name ends with `.img.xz`, and save it somewhere easy to find, such as your Downloads folder.
 
 The file is about 350 MB. Leave it as it is: you don't need to open it or unzip it.
 
