@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Publishes a release from files already built: the bundle, its checksum, the image, its checksum and the
+# version. Every receiver installs the latest release within a day, so the release stays a draft, which no
+# receiver can see, until GitHub holds every file whole.
+#
+#   release/publish <directory of files> <commit>
+#
+# Uses `gh`, which needs GH_TOKEN and GH_REPO. The release's tag and title are the version. A draft of the
+# same version, left by a run that failed, is replaced. On any failure the draft is removed and nothing is
+# published.
+set -euo pipefail
+
+dir=$1 commit=$2
+version=$(head -n 1 "$dir/version")
+image=openwaters-receiver-$version.img.xz
+names=(openwaters-receiver.tar.gz openwaters-receiver.tar.gz.sha256 "$image" "$image.sha256" version)
+files=()
+for name in "${names[@]}"; do
+  [ -s "$dir/$name" ] || { echo "publish: $dir/$name was not built" >&2; exit 1; }
+  files+=("$dir/$name")
+done
+# Each checksum file names its own file and nothing else, which is what a device and a person downloading
+# the image compare against.
+for name in openwaters-receiver.tar.gz "$image"; do
+  [ "$(cat "$dir/$name.sha256")" = "$(sha256sum "$dir/$name" | cut -d' ' -f1)  $name" ] ||
+    { echo "publish: $name.sha256 is not the checksum of $name" >&2; exit 1; }
+done
+
+# Prints "true <address>" for a draft of this version and "false <address>" for a published release.
+existing() { gh release view "$version" --json isDraft,apiUrl --jq '"\(.isDraft) \(.apiUrl)"' 2>/dev/null; }
+# Removes drafts of this version, by the ID each was found under, so a release found by its tag a moment
+# later is never the one removed.
+discard() {
+  local found
+  for _ in 1 2 3 4 5; do
+    found=$(existing) || return 0
+    [ "${found%% *}" = true ] || return 0
+    gh api --method DELETE "${found#* }" >/dev/null || true
+  done
+}
+
+published=
+finish() {
+  [ -n "$published" ] || discard || true
+}
+trap finish EXIT
+
+discard
+# Uploading to a version that is already published would replace files devices are downloading.
+if found=$(existing); then
+  echo "publish: release $version is already there, published or as a draft that could not be removed" >&2
+  published=1
+  exit 1
+fi
+gh release create "$version" --draft --target "$commit" --title "$version" --generate-notes
+# A draft has no tag for GitHub to find it by, so its files are read by the release's ID.
+found=$(existing) || { echo "publish: could not read the draft of release $version" >&2; exit 1; }
+[ "${found%% *}" = true ] || { echo "publish: the draft of release $version is gone" >&2; exit 1; }
+release=${found#* }
+
+# The image is hundreds of megabytes, and an upload that fails is worth trying again.
+for try in 1 2 3; do
+  if gh release upload "$version" "${files[@]}" --clobber; then break; fi
+  [ "$try" != 3 ] || { echo "publish: the files could not be uploaded" >&2; exit 1; }
+  sleep 10
+done
+
+# GitHub records a SHA-256 for each file it holds. One that differs from the file built here was damaged on
+# its way up. GitHub not answering says nothing about the file, so that is asked again.
+for name in "${names[@]}"; do
+  want="sha256:$(sha256sum "$dir/$name" | cut -d' ' -f1)"
+  have=
+  for try in 1 2 3 4 5 6; do
+    have=$(NAME=$name gh api "$release" \
+      --jq '.assets[] | select(.name == env.NAME and .state == "uploaded") | .digest // empty') || have=
+    [ -z "$have" ] || break
+    [ "$try" = 6 ] || sleep "${OPENWATERS_PUBLISH_WAIT:-5}"
+  done
+  [ -n "$have" ] || { echo "publish: GitHub gave no digest for $name on the release" >&2; exit 1; }
+  [ "$have" = "$want" ] ||
+    { echo "publish: $name on the release has the digest $have, and the file built here has $want" >&2; exit 1; }
+done
+
+gh release edit "$version" --draft=false --latest
+published=1
+echo "publish: release $version is published" >&2

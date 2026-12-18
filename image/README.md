@@ -32,6 +32,10 @@ orb create -a arm64 --cpus 4 --memory 6G --disk 64G debian:trixie receiver-build
 
 The machine needs passwordless sudo (the OrbStack default), network access for the Debian, Raspberry Pi, Docker and Tailscale apt repositories, and about 10 GB of free disk. The first build takes about 15 minutes while rpi-image-gen installs dependencies and compiles its host tools; later builds take about 3 minutes.
 
+## Builds on GitHub
+
+[image.yml](../.github/workflows/image.yml) builds the image on a GitHub arm64 runner, in a Debian Trixie container. CI runs it for every pull request and every push to `main` and keeps the image for three days as the `image` artifact of the run, so a pull request's image can be flashed and tried. The [Release workflow](../README.md#updates) runs it to build the image a release carries. The image holds the bundle built earlier in the same run. The host tools rpi-image-gen compiles are cached under the pinned commit.
+
 ## What the image contains
 
 - Raspberry Pi OS Trixie packages from the Debian and Raspberry Pi archives, with the v8 kernel (Pi 4) and the 2712 kernel (Pi 5). Pi 5 firmware boots `kernel_2712.img` when present, and the root filesystem uses 4K ext4 blocks that both kernels mount.

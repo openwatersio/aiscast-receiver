@@ -3,12 +3,11 @@
 # order a device uses. A device never goes back, so a release that is not later than one devices already
 # run would be skipped by them without a word.
 #
-#   TAG=v2 release/check-order out/version
+#   release/check-order out/version
 #
-# Reads the releases with `gh`, which needs GH_TOKEN and GH_REPO. TAG names the release being published,
-# which is left out of the comparison. So are drafts and pre-releases, which a device never follows. Another
-# release with no `version` file is still being published or was left without its files, and its place in
-# the order is not known, so the check fails until it has its files or is gone.
+# Reads the releases with `gh`, which needs GH_TOKEN and GH_REPO. Drafts and pre-releases are left out of
+# the comparison, because a device never follows one. A published release with no `version` file was made
+# by hand, and its place in the order is not known, so the check fails until it has its files or is gone.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,11 +20,11 @@ trap 'rm -rf "$work"' EXIT
 
 tags=$(gh release list --limit 1000 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName')
 while IFS= read -r tag; do
-  [ -n "$tag" ] && [ "$tag" != "${TAG:-}" ] || continue
+  [ -n "$tag" ] || continue
   rm -f "$work/version"
   assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
   if ! grep -qxF version <<<"$assets"; then
-    echo "check-order: the release $tag has no version file. Wait until it has its files, or delete it or make it a draft, then publish this release again" >&2
+    echo "check-order: the release $tag has no version file. Delete it or make it a draft, then run the Release workflow again" >&2
     exit 1
   fi
   gh release download "$tag" --pattern version --dir "$work"
